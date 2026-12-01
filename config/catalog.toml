@@ -1,0 +1,377 @@
+# Everything the platform ingests. Add a row here to add an instrument or series.
+history_start = "2010-01-01"
+
+# --- Tradable instruments -------------------------------------------------
+# spot_series / spot_tolerance: EIA spot price used as an independent sanity check.
+# Front-month futures are continuous and NOT roll-adjusted.
+
+[[instruments]]
+symbol = "CL"
+source_symbol = "CL=F"
+name = "WTI crude, front month"
+asset_class = "future"
+commodity = "crude"
+unit = "USD/bbl"
+multiplier = 1000
+tick = 0.01
+allow_negative = true        # WTI settled below zero in April 2020; that print is real
+spot_series = "RWTC"
+spot_tolerance = 0.10
+
+[[instruments]]
+symbol = "BZ"
+source_symbol = "BZ=F"
+name = "Brent crude, front month"
+asset_class = "future"
+commodity = "crude"
+unit = "USD/bbl"
+multiplier = 1000
+tick = 0.01
+spot_series = "RBRTE"
+spot_tolerance = 0.10
+
+[[instruments]]
+symbol = "NG"
+source_symbol = "NG=F"
+name = "Henry Hub natural gas, front month"
+asset_class = "future"
+commodity = "gas"
+unit = "USD/MMBtu"
+multiplier = 10000
+tick = 0.001
+spot_series = "RNGWHHD"
+spot_tolerance = 0.35        # cash gas can decouple from futures in cold snaps
+
+[[instruments]]
+symbol = "USO"
+source_symbol = "USO"
+name = "Crude oil futures ETF"
+asset_class = "etf"
+commodity = "crude"
+unit = "USD/share"
+multiplier = 1
+tick = 0.01
+
+[[instruments]]
+symbol = "UNG"
+source_symbol = "UNG"
+name = "Natural gas futures ETF"
+asset_class = "etf"
+commodity = "gas"
+unit = "USD/share"
+multiplier = 1
+tick = 0.01
+
+[[instruments]]
+symbol = "XLE"
+source_symbol = "XLE"
+name = "US energy sector ETF"
+asset_class = "etf"
+commodity = "equity"
+unit = "USD/share"
+multiplier = 1
+tick = 0.01
+
+# --- Fundamental series ---------------------------------------------------
+# unit_text must appear in the source file's own header, or ingestion fails.
+# release_lag_days is a conservative days-after-period-end until the number is
+# public. Point-in-time queries use it to prevent look-ahead.
+#   weekly petroleum 6 (Wed, Thu on holidays) | weekly gas storage 7 (Thu, Fri)
+#   monthly 65 (about two months)             | daily spot 9 (batched weekly)
+
+[[series]]
+series_id = "WCESTUS1"
+area = "pet"
+frequency = "weekly"
+commodity = "crude"
+category = "stocks"
+name = "US commercial crude stocks (excl. SPR)"
+unit = "kbbl"
+unit_text = "Thousand Barrels"
+release_lag_days = 6
+
+[[series]]
+series_id = "W_EPC0_SAX_YCUOK_MBBL"
+area = "pet"
+frequency = "weekly"
+commodity = "crude"
+category = "stocks"
+name = "Cushing crude stocks"
+unit = "kbbl"
+unit_text = "Thousand Barrels"
+release_lag_days = 6
+
+[[series]]
+series_id = "WCSSTUS1"
+area = "pet"
+frequency = "weekly"
+commodity = "crude"
+category = "stocks"
+name = "SPR crude stocks"
+unit = "kbbl"
+unit_text = "Thousand Barrels"
+release_lag_days = 6
+
+[[series]]
+series_id = "WCRFPUS2"
+area = "pet"
+frequency = "weekly"
+commodity = "crude"
+category = "supply"
+name = "US crude production (weekly)"
+unit = "kbbl/d"
+unit_text = "Thousand Barrels per Day"
+release_lag_days = 6
+
+[[series]]
+series_id = "WCRIMUS2"
+area = "pet"
+frequency = "weekly"
+commodity = "crude"
+category = "supply"
+name = "US crude imports (weekly)"
+unit = "kbbl/d"
+unit_text = "Thousand Barrels per Day"
+release_lag_days = 6
+
+[[series]]
+series_id = "WCREXUS2"
+area = "pet"
+frequency = "weekly"
+commodity = "crude"
+category = "demand"
+name = "US crude exports (weekly)"
+unit = "kbbl/d"
+unit_text = "Thousand Barrels per Day"
+release_lag_days = 6
+
+[[series]]
+series_id = "WCRRIUS2"
+area = "pet"
+frequency = "weekly"
+commodity = "crude"
+category = "demand"
+name = "Refiner net crude input (weekly)"
+unit = "kbbl/d"
+unit_text = "Thousand Barrels per Day"
+release_lag_days = 6
+
+[[series]]
+series_id = "WPULEUS3"
+area = "pet"
+frequency = "weekly"
+commodity = "crude"
+category = "demand"
+name = "Refinery utilization"
+unit = "pct"
+unit_text = "Percent"
+release_lag_days = 6
+
+[[series]]
+series_id = "MCRFPUS1"
+area = "pet"
+frequency = "monthly"
+commodity = "crude"
+category = "supply"
+name = "US crude production (monthly)"
+unit = "kbbl"
+unit_text = "Thousand Barrels"
+release_lag_days = 65
+
+[[series]]
+series_id = "MCRIMUS1"
+area = "pet"
+frequency = "monthly"
+commodity = "crude"
+category = "supply"
+name = "US crude imports (monthly)"
+unit = "kbbl"
+unit_text = "Thousand Barrels"
+release_lag_days = 65
+
+[[series]]
+series_id = "MCREXUS1"
+area = "pet"
+frequency = "monthly"
+commodity = "crude"
+category = "demand"
+name = "US crude exports (monthly)"
+unit = "kbbl"
+unit_text = "Thousand Barrels"
+release_lag_days = 65
+
+[[series]]
+series_id = "MCRRIUS1"
+area = "pet"
+frequency = "monthly"
+commodity = "crude"
+category = "demand"
+name = "Refinery net crude input (monthly)"
+unit = "kbbl"
+unit_text = "Thousand Barrels"
+release_lag_days = 65
+
+[[series]]
+series_id = "MCESTUS1"
+area = "pet"
+frequency = "monthly"
+commodity = "crude"
+category = "stocks"
+name = "US commercial crude stocks (monthly)"
+unit = "kbbl"
+unit_text = "Thousand Barrels"
+release_lag_days = 65
+
+[[series]]
+series_id = "NW2_EPG0_SWO_R48_BCF"
+area = "ng"
+frequency = "weekly"
+commodity = "gas"
+category = "stocks"
+name = "Lower-48 working gas in storage"
+unit = "bcf"
+unit_text = "Billion Cubic Feet"
+release_lag_days = 7
+
+[[series]]
+series_id = "N9070US2"
+area = "ng"
+frequency = "monthly"
+commodity = "gas"
+category = "supply"
+name = "US dry gas production"
+unit = "mmcf"
+unit_text = "MMcf"
+release_lag_days = 65
+
+[[series]]
+series_id = "N9100US2"
+area = "ng"
+frequency = "monthly"
+commodity = "gas"
+category = "supply"
+name = "US gas imports"
+unit = "mmcf"
+unit_text = "MMcf"
+release_lag_days = 65
+
+[[series]]
+series_id = "N9130US2"
+area = "ng"
+frequency = "monthly"
+commodity = "gas"
+category = "demand"
+name = "US gas exports"
+unit = "mmcf"
+unit_text = "MMcf"
+release_lag_days = 65
+
+[[series]]
+series_id = "N9133US2"
+area = "ng"
+frequency = "monthly"
+commodity = "gas"
+category = "demand"
+name = "US LNG exports"
+unit = "mmcf"
+unit_text = "MMcf"
+release_lag_days = 65
+
+[[series]]
+series_id = "N9140US2"
+area = "ng"
+frequency = "monthly"
+commodity = "gas"
+category = "demand"
+name = "US total gas consumption"
+unit = "mmcf"
+unit_text = "MMcf"
+release_lag_days = 65
+
+[[series]]
+series_id = "N3010US2"
+area = "ng"
+frequency = "monthly"
+commodity = "gas"
+category = "demand"
+name = "Residential gas consumption"
+unit = "mmcf"
+unit_text = "MMcf"
+release_lag_days = 65
+
+[[series]]
+series_id = "N3020US2"
+area = "ng"
+frequency = "monthly"
+commodity = "gas"
+category = "demand"
+name = "Commercial gas consumption"
+unit = "mmcf"
+unit_text = "MMcf"
+release_lag_days = 65
+
+[[series]]
+series_id = "N3035US2"
+area = "ng"
+frequency = "monthly"
+commodity = "gas"
+category = "demand"
+name = "Industrial gas consumption"
+unit = "mmcf"
+unit_text = "MMcf"
+release_lag_days = 65
+
+[[series]]
+series_id = "N3045US2"
+area = "ng"
+frequency = "monthly"
+commodity = "gas"
+category = "demand"
+name = "Electric power gas consumption"
+unit = "mmcf"
+unit_text = "MMcf"
+release_lag_days = 65
+
+[[series]]
+series_id = "N5020US2"
+area = "ng"
+frequency = "monthly"
+commodity = "gas"
+category = "stocks"
+name = "US working gas in storage (monthly)"
+unit = "mmcf"
+unit_text = "MMcf"
+release_lag_days = 65
+
+[[series]]
+series_id = "RWTC"
+area = "pet"
+frequency = "daily"
+commodity = "crude"
+category = "spot"
+name = "WTI Cushing spot"
+unit = "USD/bbl"
+unit_text = "Dollars per Barrel"
+release_lag_days = 9
+
+[[series]]
+series_id = "RBRTE"
+area = "pet"
+frequency = "daily"
+commodity = "crude"
+category = "spot"
+name = "Brent spot"
+unit = "USD/bbl"
+unit_text = "Dollars per Barrel"
+release_lag_days = 9
+
+[[series]]
+series_id = "RNGWHHD"
+area = "ng"
+frequency = "daily"
+commodity = "gas"
+category = "spot"
+name = "Henry Hub spot"
+unit = "USD/MMBtu"
+unit_text = "Dollars per Million Btu"
+release_lag_days = 9

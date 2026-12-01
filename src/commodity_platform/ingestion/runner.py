@@ -1,0 +1,70 @@
+"""Run every ingestion job, recording success or failure for each."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import datetime
+
+import requests
+
+from .. import db
+from ..config import Catalog
+from . import eia, market
+from .http import make_session
+
+
+@dataclass
+class Result:
+    dataset: str
+    entity: str
+    fetched: int = 0
+    inserted: int = 0
+    revised: int = 0
+    error: str | None = None
+
+
+Job = tuple[db.Dataset, str, Callable[[], list[dict]]]
+
+
+def jobs(catalog: Catalog, session: requests.Session, now: datetime) -> Iterator[Job]:
+    start = catalog.history_start
+    for s in catalog.series:
+        yield db.OBSERVATIONS, s.series_id, lambda s=s: eia.parse(
+            eia.fetch(session, s), s, start
+        )
+    for i in catalog.instruments:
+        yield db.DAILY, i.symbol, lambda i=i: market.parse_daily(
+            market.fetch_daily(session, i, start, now), i, start, now
+        )
+        yield db.HOURLY, i.symbol, lambda i=i: market.parse_hourly(
+            market.fetch_hourly(session, i), i, now
+        )
+
+
+def run(conn: sqlite3.Connection, job_list: Iterator[Job] | list[Job]) -> Iterator[Result]:
+    """Run jobs independently: one bad source never blocks or corrupts the others."""
+    for dataset, entity, load in job_list:
+        started = db.utcnow()
+        result = Result(dataset.table, entity)
+        try:
+            rows = load()
+            result.fetched = len(rows)
+            result.inserted, result.revised = db.upsert(conn, dataset, entity, rows, started)
+        except Exception as exc:  # noqa: BLE001 - every failure must reach the run log
+            result.error = f"{type(exc).__name__}: {exc}"
+        with conn:
+            conn.execute(
+                "INSERT INTO ingestion_runs (dataset, entity, started_at, finished_at, status, "
+                "fetched, inserted, revised, error) VALUES (?,?,?,?,?,?,?,?,?)",
+                (dataset.table, entity, db.stamp(started), db.stamp(db.utcnow()),
+                 "failed" if result.error else "ok", result.fetched, result.inserted,
+                 result.revised, result.error),
+            )
+        yield result
+
+
+def refresh(conn: sqlite3.Connection, catalog: Catalog) -> Iterator[Result]:
+    db.init(conn, catalog)
+    yield from run(conn, jobs(catalog, make_session(), db.utcnow()))
