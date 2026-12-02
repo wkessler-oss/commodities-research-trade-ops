@@ -3,7 +3,8 @@ history_start = "2010-01-01"
 
 # --- Tradable instruments -------------------------------------------------
 # spot_series / spot_tolerance: EIA spot price used as an independent sanity check.
-# Front-month futures are continuous and NOT roll-adjusted.
+# Front-month futures are continuous and NOT roll-adjusted. expiry_rule names the
+# exchange's last-trading-day rule (see rolls.py), used to drop returns that span a roll.
 
 [[instruments]]
 symbol = "CL"
@@ -17,6 +18,7 @@ tick = 0.01
 allow_negative = true        # WTI settled below zero in April 2020; that print is real
 spot_series = "RWTC"
 spot_tolerance = 0.10
+expiry_rule = "wti"
 
 [[instruments]]
 symbol = "BZ"
@@ -29,6 +31,7 @@ multiplier = 1000
 tick = 0.01
 spot_series = "RBRTE"
 spot_tolerance = 0.10
+expiry_rule = "brent"
 
 [[instruments]]
 symbol = "NG"
@@ -41,6 +44,7 @@ multiplier = 10000
 tick = 0.001
 spot_series = "RNGWHHD"
 spot_tolerance = 0.35        # cash gas can decouple from futures in cold snaps
+expiry_rule = "henry_hub"
 
 [[instruments]]
 symbol = "USO"
@@ -76,6 +80,7 @@ tick = 0.01
 # unit_text must appear in the source file's own header, or ingestion fails.
 # release_lag_days is a conservative days-after-period-end until the number is
 # public. Point-in-time queries use it to prevent look-ahead.
+# workbook: series published only inside an EIA weekly workbook, not as its own file.
 #   weekly petroleum 6 (Wed, Thu on holidays) | weekly gas storage 7 (Thu, Fri)
 #   monthly 65 (about two months)             | daily spot 9 (batched weekly)
 
@@ -166,6 +171,31 @@ name = "Refinery utilization"
 unit = "pct"
 unit_text = "Percent"
 release_lag_days = 6
+
+# Balancing items: these make the weekly crude balance add up, and can be negative.
+[[series]]
+series_id = "W_EPC0_TVP_NUS_MBBLD"
+area = "pet"
+frequency = "weekly"
+commodity = "crude"
+category = "balancing"
+name = "Transfers to crude oil supply"
+unit = "kbbl/d"
+unit_text = "Thousand Barrels per Day"
+release_lag_days = 6
+workbook = "psw01"
+
+[[series]]
+series_id = "WCRAUUS2"
+area = "pet"
+frequency = "weekly"
+commodity = "crude"
+category = "balancing"
+name = "Unaccounted for crude (EIA adjustment)"
+unit = "kbbl/d"
+unit_text = "Thousand Barrels per Day"
+release_lag_days = 6
+workbook = "psw01"
 
 [[series]]
 series_id = "MCRFPUS1"

@@ -13,7 +13,7 @@ from datetime import date, datetime
 
 import pandas as pd
 
-from . import db, queries
+from . import db, fundamentals, queries
 from .config import Catalog, Instrument, Series
 
 JUMP_WINDOW, JUMP_LIMIT = 60, 8.0
@@ -22,6 +22,9 @@ PRICE_STALE_DAYS = 5
 SLACK_DAYS = {"daily": 5, "weekly": 4, "monthly": 10}
 PERIOD_DAYS = {"daily": 1, "weekly": 7, "monthly": 31}
 OHLC_TOLERANCE = 1e-6
+# The computed crude balance must match EIA's published residual in recent weeks.
+# Rounding in EIA's own tables leaves up to about 2 kb/d.
+RECONCILE_WEEKS, RECONCILE_LIMIT = 52, 5.0
 
 # (component, total) pairs reported in the same unit
 NEVER_EXCEEDS = [
@@ -136,7 +139,7 @@ def check_series(values: pd.Series, s: Series, today: date) -> Iterator[Finding]
     for ts in values.index.difference(expected):
         yield Finding("off_calendar", "warning", sid, _day(ts), "unexpected period date")
 
-    if s.category != "spot":
+    if s.category in {"stocks", "supply", "demand"}:
         for ts in values.index[values < 0]:
             yield Finding("negative", "error", sid, _day(ts), f"value {values[ts]}")
     if s.unit == "pct":
@@ -152,6 +155,14 @@ def check_never_exceeds(small: pd.Series, large: pd.Series) -> Iterator[Finding]
                           f"{a:g} > {large.name} {b:g}")
 
 
+def check_crude_balance(balance: pd.DataFrame) -> Iterator[Finding]:
+    """A break here means a component series is wrong, missing or misaligned."""
+    recent = balance.difference_vs_eia.dropna().iloc[-RECONCILE_WEEKS:]
+    for ts in recent.index[recent.abs() > RECONCILE_LIMIT]:
+        yield Finding("balance_break", "error", "crude_balance", _day(ts),
+                      f"computed unaccounted crude is {recent[ts]:+.1f} kb/d from EIA's")
+
+
 def collect(conn: sqlite3.Connection, catalog: Catalog, today: date) -> list[Finding]:
     found: list[Finding] = []
     data = {s.series_id: queries.series(conn, s.series_id) for s in catalog.series}
@@ -160,6 +171,7 @@ def collect(conn: sqlite3.Connection, catalog: Catalog, today: date) -> list[Fin
     for small, large in NEVER_EXCEEDS:
         if small in data and large in data:
             found += check_never_exceeds(data[small], data[large])
+    found += check_crude_balance(fundamentals.crude_balance(conn))
 
     bars = {i.symbol: queries.daily_bars(conn, i.symbol) for i in catalog.instruments}
     for i in catalog.instruments:

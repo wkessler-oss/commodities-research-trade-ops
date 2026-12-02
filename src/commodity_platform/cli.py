@@ -1,18 +1,20 @@
-"""Command line: cplat refresh | check | status."""
+"""Command line: cplat refresh | check | status | fundamentals | prices | export."""
 
 from __future__ import annotations
 
 import argparse
 import sys
+from datetime import date
+from pathlib import Path
 
 import pandas as pd
 
-from . import db, quality
-from .config import db_path, load_catalog
+from . import db, quality, reports
+from .config import ROOT, db_path, load_catalog
 from .ingestion.runner import refresh
 
 
-def cmd_refresh(conn, catalog) -> int:
+def cmd_refresh(conn, catalog, args) -> int:
     failed = 0
     for r in refresh(conn, catalog):
         if r.error:
@@ -25,7 +27,7 @@ def cmd_refresh(conn, catalog) -> int:
     return 1 if failed else 0
 
 
-def cmd_check(conn, catalog) -> int:
+def cmd_check(conn, catalog, args) -> int:
     findings = quality.run(conn, catalog, db.utcnow())
     if findings:
         print(quality.summarize(findings).to_string(index=False))
@@ -34,7 +36,7 @@ def cmd_check(conn, catalog) -> int:
     return 1 if errors else 0
 
 
-def cmd_status(conn, catalog) -> int:
+def cmd_status(conn, catalog, args) -> int:
     for title, sql in (
         ("Daily bars", "SELECT symbol, count(*) n, min(trade_date) first, max(trade_date) last "
                        "FROM daily_bars GROUP BY symbol"),
@@ -51,18 +53,64 @@ def cmd_status(conn, catalog) -> int:
     return 0
 
 
-COMMANDS = {"refresh": cmd_refresh, "check": cmd_check, "status": cmd_status}
+def _print(title: str, frame: pd.DataFrame, transpose: bool = False) -> None:
+    body = reports.for_terminal(frame, transpose=transpose) if len(frame) else "(no data)"
+    print(f"\n{title}\n{body}")
+
+
+def _as_of_label(args) -> str:
+    return f"as of {args.as_of}" if args.as_of else "latest"
+
+
+def cmd_fundamentals(conn, catalog, args) -> int:
+    t = reports.tables(conn, catalog, args.as_of)
+    columns = ["name", "period", "unit", "value", "change", "vs_year_ago", "avg_5y", "vs_avg",
+               "vs_avg_pct"]
+    print(f"Fundamentals, {_as_of_label(args)}")
+    _print("Weekly, against the five-year average", t["Weekly snapshot"][columns])
+    _print("Monthly (gas flows in bcf/d), against the five-year average",
+           t["Monthly snapshot"][columns])
+    _print("Crude balance, kbbl/d (last 6 weeks)", t["Crude balance"].tail(6), transpose=True)
+    _print("Gas balance, bcf/d (last 6 months)", t["Gas balance"].tail(6), transpose=True)
+    return 0
+
+
+def cmd_prices(conn, catalog, args) -> int:
+    t = reports.tables(conn, catalog, args.as_of)
+    summary = t["Prices"].drop(columns=["name", "unit"])
+    print(f"Prices, {_as_of_label(args)}")
+    _print("Returns exclude roll sessions; volatility annualized", summary, transpose=True)
+    _print("Return correlation, last year", t["Correlation 1y"])
+    _print("Brent-WTI spot spread, USD/bbl (last 5 days)", t["Brent-WTI spread"].tail(5))
+    return 0
+
+
+def cmd_export(conn, catalog, args) -> int:
+    label = (args.as_of or date.today()).isoformat()
+    path = args.out or ROOT / "data" / f"research_{label}.xlsx"
+    reports.to_excel(reports.tables(conn, catalog, args.as_of), path, args.as_of, db.utcnow())
+    print(f"wrote {path}")
+    return 0
+
+
+COMMANDS = {
+    "refresh": cmd_refresh, "check": cmd_check, "status": cmd_status,
+    "fundamentals": cmd_fundamentals, "prices": cmd_prices, "export": cmd_export,
+}
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cplat", description=__doc__)
     parser.add_argument("command", choices=COMMANDS)
+    parser.add_argument("--as-of", type=date.fromisoformat, metavar="YYYY-MM-DD",
+                        help="use only data published by this date (analytics commands)")
+    parser.add_argument("--out", type=Path, help="export: workbook path")
     args = parser.parse_args(argv)
     catalog = load_catalog()
     conn = db.connect(db_path())
     try:
         db.init(conn, catalog)
-        return COMMANDS[args.command](conn, catalog)
+        return COMMANDS[args.command](conn, catalog, args)
     finally:
         conn.close()
 

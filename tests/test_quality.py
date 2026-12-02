@@ -140,3 +140,19 @@ def test_run_logs_findings_and_summary_counts(conn, catalog):
     assert conn.execute("SELECT count(*) FROM quality_findings").fetchone()[0] == expected
     assert q.summarize(findings)["count"].sum() == expected
     assert q.summarize([]).empty
+
+
+def test_crude_balance_break_is_an_error_only_in_recent_weeks():
+    idx = pd.date_range("2024-01-05", periods=120, freq="7D")
+    diff = pd.Series(0.4, idx)
+    diff.iloc[10] = 300.0    # old break, more than a year back: documented, not an error
+    diff.iloc[-3] = -6.0     # recent break
+    found = list(q.check_crude_balance(pd.DataFrame({"difference_vs_eia": diff})))
+    assert [(f.check, f.severity, f.period) for f in found] == [
+        ("balance_break", "error", idx[-3].strftime("%Y-%m-%d"))]
+
+
+def test_balancing_items_may_be_negative(all_series):
+    values = pd.Series([-600.0, 749.0], pd.to_datetime(["2026-11-20", "2026-11-27"]))
+    found = q.check_series(values, all_series["WCRAUUS2"], date(2026, 12, 1))
+    assert "negative" not in {f.check for f in found}

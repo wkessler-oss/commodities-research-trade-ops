@@ -9,6 +9,7 @@ from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+EXPIRY_RULES = {"wti", "henry_hub", "brent"}  # implemented in rolls.py
 CATALOG_PATH = ROOT / "config" / "catalog.toml"
 
 
@@ -29,6 +30,7 @@ class Instrument:
     allow_negative: bool = False
     spot_series: str | None = None
     spot_tolerance: float | None = None
+    expiry_rule: str | None = None
 
 
 @dataclass(frozen=True)
@@ -42,6 +44,7 @@ class Series:
     unit: str
     unit_text: str
     release_lag_days: int
+    workbook: str | None = None
 
 
 @dataclass(frozen=True)
@@ -71,7 +74,13 @@ def load_catalog(path: Path = CATALOG_PATH) -> Catalog:
             raise ValueError(f"{inst.symbol}: unknown spot_series {inst.spot_series}")
         if bool(inst.spot_series) != bool(inst.spot_tolerance):
             raise ValueError(f"{inst.symbol}: set spot_series and spot_tolerance together")
+        if (inst.asset_class == "future") != bool(inst.expiry_rule):
+            raise ValueError(f"{inst.symbol}: futures, and only futures, need an expiry_rule")
+        if inst.expiry_rule and inst.expiry_rule not in EXPIRY_RULES:
+            raise ValueError(f"{inst.symbol}: unknown expiry_rule {inst.expiry_rule}")
     for s in catalog.series:
         if s.frequency not in {"daily", "weekly", "monthly"}:
             raise ValueError(f"{s.series_id}: unknown frequency {s.frequency}")
+        if s.workbook and s.frequency != "weekly":
+            raise ValueError(f"{s.series_id}: workbooks hold weekly series only")
     return catalog

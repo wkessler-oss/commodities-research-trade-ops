@@ -22,8 +22,20 @@ def test_catalog_loads(catalog):
         ('spot_series = "RWTC"', 'spot_series = "NOPE"', "unknown spot_series"),
         ("spot_tolerance = 0.35", "", "together"),
         ('frequency = "weekly"', 'frequency = "hourly"', "unknown frequency"),
+        ('expiry_rule = "wti"', "", "need an expiry_rule"),
+        ('symbol = "USO"', 'symbol = "USO"\nexpiry_rule = "wti"', "need an expiry_rule"),
+        ('expiry_rule = "wti"', 'expiry_rule = "cbot"', "unknown expiry_rule"),
+        ('series_id = "WCRAUUS2"\narea = "pet"\nfrequency = "weekly"',
+         'series_id = "WCRAUUS2"\narea = "pet"\nfrequency = "monthly"', "weekly series only"),
     ],
 )
 def test_bad_catalog_is_rejected(tmp_path, old, new, message):
     with pytest.raises(ValueError, match=message):
         load_catalog(write(tmp_path, old, new))
+
+
+def test_every_expiry_rule_is_implemented():
+    from commodity_platform import rolls
+    from commodity_platform.config import EXPIRY_RULES
+
+    assert set(rolls.RULES) == EXPIRY_RULES == set(rolls.UNUSABLE_SESSIONS)

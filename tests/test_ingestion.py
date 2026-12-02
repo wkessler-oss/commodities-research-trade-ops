@@ -133,3 +133,70 @@ def test_one_failed_source_does_not_block_the_rest(conn):
 def test_every_catalog_entry_gets_a_job(catalog):
     made = {(d.table, e) for d, e, _ in runner.jobs(catalog, None, datetime.now(UTC))}
     assert len(made) == len(catalog.series) + 2 * len(catalog.instruments)
+
+
+# --- EIA weekly workbooks (many series per sheet) ---
+
+class FakeSheet:
+    def __init__(self, name, columns):
+        self.name = name
+        # Row 0 is a title row, row 1 the series ID, row 2 the header, then values.
+        self.columns = [[], *(["", *c] for c in columns)]  # each c: [id, header, *values]
+        self.nrows = max(len(c) for c in self.columns)
+        self.ncols = len(self.columns)
+
+    def cell_value(self, row, col):
+        column = self.columns[col]
+        return column[row] if row < len(column) else ""
+
+
+class FakeBook:
+    datemode = 0
+
+    def __init__(self, *sheets):
+        self._sheets = sheets
+        dates = [46346.0, 46353.0]  # Excel serials: 2026-11-20, 2026-11-27
+        for sheet in sheets:
+            sheet.columns[0] = ["", "", "", *dates]
+            sheet.nrows = max(len(c) for c in sheet.columns)
+
+    def sheets(self):
+        return self._sheets
+
+
+ADJ_HEADER = "Weekly U.S. Unaccounted for Crude Oil  (Thousand Barrels per Day)"
+
+
+def test_workbook_series_is_found_by_id_in_the_weekly_sheet(all_series):
+    book = FakeBook(
+        FakeSheet("Data 2", [["WCRFPUS2", "Weekly U.S. Field Production", 1.0, 2.0],
+                             ["WCRAUUS2", ADJ_HEADER, -600.0, 749.0]]),
+        FakeSheet("Data 3", [["WCRAUUS2", "4-Week Avg " + ADJ_HEADER[7:], 9.0, 9.0]]),
+    )
+    rows = eia.parse_book(book, all_series["WCRAUUS2"], START)
+    assert rows == [{"period_end": "2026-11-20", "value": -600.0},
+                    {"period_end": "2026-11-27", "value": 749.0}]
+
+
+@pytest.mark.parametrize("columns", [[], [["WCRAUUS2", ADJ_HEADER, 1.0]] * 2])
+def test_workbook_series_must_appear_exactly_once(all_series, columns):
+    with pytest.raises(ValueError, match="once in psw01"):
+        eia.parse_book(FakeBook(FakeSheet("Data 2", columns)), all_series["WCRAUUS2"], START)
+
+
+def test_workbook_unit_is_checked(all_series):
+    book = FakeBook(FakeSheet("Data 2", [["WCRAUUS2", ADJ_HEADER.replace("per Day", ""),
+                                          1.0]]))
+    with pytest.raises(ValueError, match="expected unit"):
+        eia.parse_book(book, all_series["WCRAUUS2"], START)
+
+
+def test_workbook_url(all_series):
+    class Session:
+        def get(self, url, params, timeout):
+            self.url = url
+            return type("R", (), {"raise_for_status": lambda s: None, "content": b"x"})()
+
+    session = Session()
+    eia.fetch(session, all_series["WCRAUUS2"])
+    assert session.url == "https://ir.eia.gov/wpsr/psw01.xls"
