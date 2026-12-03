@@ -1,8 +1,9 @@
-"""Command line: cplat refresh | check | status | fundamentals | prices | export."""
+"""Command line: cplat refresh | check | status | fundamentals | prices | export | dashboard."""
 
 from __future__ import annotations
 
 import argparse
+import subprocess
 import sys
 from datetime import date
 from pathlib import Path
@@ -93,9 +94,22 @@ def cmd_export(conn, catalog, args) -> int:
     return 0
 
 
+def cmd_dashboard(conn, catalog, args) -> int:
+    """Start the Streamlit dashboard on the same store. Stops with Ctrl+C."""
+    app = Path(__file__).with_name("dashboard") / "app.py"
+    # Local only. Headless skips Streamlit's first-run email prompt and prints the URL.
+    command = [sys.executable, "-m", "streamlit", "run", str(app),
+               "--server.address", "localhost", "--server.headless", "true"]
+    if args.port:
+        command += ["--server.port", str(args.port)]
+    conn.close()  # the dashboard opens its own read-only connections
+    return subprocess.call(command, cwd=ROOT)
+
+
 COMMANDS = {
     "refresh": cmd_refresh, "check": cmd_check, "status": cmd_status,
     "fundamentals": cmd_fundamentals, "prices": cmd_prices, "export": cmd_export,
+    "dashboard": cmd_dashboard,
 }
 
 
@@ -105,6 +119,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--as-of", type=date.fromisoformat, metavar="YYYY-MM-DD",
                         help="use only data published by this date (analytics commands)")
     parser.add_argument("--out", type=Path, help="export: workbook path")
+    parser.add_argument("--port", type=int, help="dashboard: port to serve on")
     args = parser.parse_args(argv)
     catalog = load_catalog()
     conn = db.connect(db_path())

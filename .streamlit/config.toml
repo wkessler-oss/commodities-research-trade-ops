@@ -1,0 +1,9 @@
+[theme]
+# A neutral accent, so controls never share a colour with a chart series.
+primaryColor = "#334155"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false

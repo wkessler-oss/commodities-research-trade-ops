@@ -1,0 +1,107 @@
+name: Data refresh
+
+# Downloads all data, runs the quality controls and builds the research workbook.
+# The job fails if a download fails or a control finds an error; GitHub's default
+# notifications email the failure. The database is carried between runs in the Actions cache, so
+# revisions are tracked from one run to the next.
+
+on:
+  schedule:
+    # Weekdays 22:30 UTC: after US futures settle and after EIA's weekly releases.
+    - cron: "30 22 * * 1-5"
+  workflow_dispatch:
+  # Rerun when the pipeline itself changes.
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/refresh.yml"
+      - "config/catalog.toml"
+      - "src/commodity_platform/ingestion/**"
+      - "src/commodity_platform/quality.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: data-refresh
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash  # with pipefail, so a failure before `tee` still fails the step
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMMODITY_DB: data/platform.db
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: Restore database from the last run
+        id: restore
+        uses: actions/cache/restore@v6
+        with:
+          path: data/platform.db
+          key: platform-db-${{ github.run_id }}
+          restore-keys: platform-db-
+
+      - name: Refresh
+        id: refresh
+        run: uv run cplat refresh 2>&1 | tee refresh.log
+
+      # Each dataset loads in its own transaction, so the store is consistent even if a
+      # download failed. Keep it for the next run either way.
+      - name: Save database
+        if: ${{ !cancelled() && steps.refresh.outcome != 'skipped' }}
+        uses: actions/cache/save@v6
+        with:
+          path: data/platform.db
+          key: platform-db-${{ github.run_id }}
+
+      - name: Quality controls
+        id: check
+        if: ${{ !cancelled() && steps.refresh.outcome != 'skipped' }}
+        run: uv run cplat check 2>&1 | tee check.log
+
+      - name: Research workbook
+        if: ${{ !cancelled() && steps.refresh.outcome != 'skipped' }}
+        run: uv run cplat export --out research.xlsx
+
+      - name: Summary
+        if: ${{ !cancelled() && steps.refresh.outcome != 'skipped' }}
+        run: |
+          {
+            echo "## Data refresh"
+            echo "Database restored from cache: ${{ steps.restore.outputs.cache-matched-key || 'no, first run' }}"
+            echo "Refresh: **${{ steps.refresh.outcome }}**, quality controls: **${{ steps.check.outcome }}**"
+            echo '### Quality controls'
+            echo '```'
+            cat check.log 2>/dev/null || echo "(not run)"
+            echo '```'
+            echo '<details><summary>Refresh log</summary>'
+            echo
+            echo '```'
+            cat refresh.log
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload workbook and logs
+        if: ${{ !cancelled() && steps.refresh.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: research-${{ github.run_number }}
+          path: |
+            research.xlsx
+            refresh.log
+            check.log
+          if-no-files-found: warn
+          retention-days: 30

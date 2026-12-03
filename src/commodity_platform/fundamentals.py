@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 
 from . import queries
-from .config import Catalog
+from .config import Catalog, Series
 
 YEARS = 5
 # Widest gap between stored observations that a same-date value may be interpolated across.
@@ -116,6 +116,17 @@ def display_unit(unit: str, category: str, frequency: str) -> tuple[float, str, 
     return 1.0, unit, False
 
 
+def display_series(
+    conn: sqlite3.Connection, s: Series, as_of: date | None = None
+) -> tuple[pd.Series, str]:
+    """A series in its readable unit (bcf, bcf/d, kbbl/d), with that unit."""
+    divisor, unit, per_day = display_unit(s.unit, s.category, s.frequency)
+    values = queries.series(conn, s.series_id, as_of)
+    if per_day:
+        values = _per_day(values, s.frequency)
+    return values / divisor, unit
+
+
 def snapshot(
     conn: sqlite3.Connection, catalog: Catalog, series_ids: list[str],
     as_of: date | None = None,
@@ -125,13 +136,10 @@ def snapshot(
     rows = []
     for sid in series_ids:
         s = meta[sid]
-        values = queries.series(conn, sid, as_of)
+        values, unit = display_series(conn, s, as_of)
         if values.empty:
             continue
-        divisor, unit, per_day = display_unit(s.unit, s.category, s.frequency)
-        if per_day:
-            values = _per_day(values, s.frequency)
-        table = seasonal(values / divisor, s.frequency)
+        table = seasonal(values, s.frequency)
         last = table.iloc[-1]
         rows.append({
             "series_id": sid, "name": s.name, "period": table.index[-1].date(), "unit": unit,

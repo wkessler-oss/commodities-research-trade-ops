@@ -6,3 +6,6 @@ __pycache__/
 # Market data is downloaded, never committed.
 data/*
 !data/.gitkeep
+
+# Streamlit secrets, if the dashboard is ever deployed.
+.streamlit/secrets.toml

@@ -1,5 +1,8 @@
 # Commodities research and trade-operations platform
 
+[![Tests](https://github.com/wkessler-oss/commodities-research-trade-ops/actions/workflows/ci.yml/badge.svg)](https://github.com/wkessler-oss/commodities-research-trade-ops/actions/workflows/ci.yml)
+[![Data refresh](https://github.com/wkessler-oss/commodities-research-trade-ops/actions/workflows/refresh.yml/badge.svg)](https://github.com/wkessler-oss/commodities-research-trade-ops/actions/workflows/refresh.yml)
+
 An end-to-end platform covering market data, fundamentals, price analytics, trade
 operations and research. Market and fundamental data are real. Trade data, when that
 module is added, will be simulated and labeled as such.
@@ -10,8 +13,8 @@ module is added, will be simulated and labeled as such.
 |---|---|
 | Data layer: ingestion, storage, data controls | Done |
 | Data layer: fundamentals and price analytics | Done |
-| Dashboard and scheduled refresh | Next |
-| Trade blotter, reconciliation and exceptions | Planned |
+| Dashboard, scheduled refresh and CI | Done |
+| Trade blotter, reconciliation and exceptions | Next |
 | Execution quality, risk and controls | Planned |
 | Equity-linked energy model and options view | Planned |
 | Signal backtesting, third commodity | Planned |
@@ -28,6 +31,7 @@ uv run cplat status    # what is stored, and how current it is
 uv run cplat fundamentals   # stocks vs five-year range, crude and gas balances
 uv run cplat prices         # returns, volatility, correlation, Brent-WTI spread
 uv run cplat export         # all research tables to data/research_<date>.xlsx
+uv run cplat dashboard      # Streamlit dashboard at http://localhost:8501
 uv run pytest
 ```
 
@@ -115,6 +119,55 @@ The instruments and series are defined in `config/catalog.toml`. Data lands in S
 `cplat export` writes every table above to one workbook, with a notes sheet stating the
 cutoff date and method. Percentages and dates are formatted as such.
 
+## Dashboard
+
+`cplat dashboard` serves a Streamlit page on this machine only. It reads the same SQLite
+store as the command line, through a read-only connection.
+
+![Markets tab](docs/dashboard-markets.png)
+
+- **Markets.** Latest price and 1-day return for each instrument. Growth of 100 and
+  20-day realized volatility over a chosen window, the Brent–WTI spot spread against its
+  1-year average, return correlations, and the full price summary. Each instrument keeps
+  one colour on every chart, whatever is selected.
+- **Fundamentals.** Headline stocks and production against the five-year average. Any
+  headline series against its shaded five-year range. Weekly and monthly snapshot tables,
+  the weekly crude balance with its reconciliation to EIA, and the monthly gas balance.
+- **Data quality.** Findings from the last `cplat check`, the latest download attempt
+  and last success for every dataset, and the revision log.
+- **Point in time.** A sidebar switch views everything as of an earlier date, using the
+  same `as_of` rules as the command line. The data-quality tab always shows the current
+  state.
+
+Trades and Breaks tabs come with the trade-operations module.
+
+![Fundamentals tab](docs/dashboard-fundamentals.png)
+
+**How it was checked**
+
+- Tests run the page headlessly (Streamlit's `AppTest`) on synthetic history: every tab
+  renders, the as-of view hides later data, and an empty store offers a download and
+  writes nothing until asked.
+- The volatility chart's last point equals the price summary's 20-day volatility. The
+  growth chart starts at 100 and carries a level across another market's holiday. Number
+  formats and colours have their own tests.
+- Each test was checked by breaking the code it covers: nine planted bugs, all caught.
+- The rendered page was screenshotted and reviewed in a browser, and the browser console
+  logged no errors.
+
+## Automation
+
+Two GitHub Actions workflows, in `.github/workflows/`.
+
+- **Tests** (`ci.yml`). On every push and pull request: locked install, `ruff`, and the
+  full test suite on Python 3.11, 3.12 and 3.13. Tests use no network.
+- **Data refresh** (`refresh.yml`). Weekdays at 22:30 UTC, on demand, and when the
+  pipeline's code changes. It runs `refresh`, `check` and `export`, writes the results to
+  the run summary, and keeps the workbook and logs as a run artifact for 30 days. A failed
+  download or a control error fails the run, and GitHub's default notifications email
+  the failure. The database
+  is carried between runs in the Actions cache, so revisions are tracked run to run.
+
 ## Known limits
 
 - Futures are front-month continuous and **not back-adjusted**. Returns skip roll sessions
@@ -130,6 +183,10 @@ cutoff date and method. Percentages and dates are formatted as such.
   are trading days. A missing session in the data shifts a computed roll date; the
   `missing_day` check flags such gaps.
 - Coverage is US only.
+- The dashboard is not hosted. It runs locally on a downloaded store.
+- The Actions cache is not permanent storage: GitHub evicts entries unused for 7 days,
+  and turns off scheduled workflows in a repository with no activity for 60 days. Either
+  way the next run downloads the full history again; only the revision log restarts.
 
 ## Layout
 
@@ -144,6 +201,9 @@ src/commodity_platform/
   rolls.py                     futures last trading days
   prices.py                    returns, volatility, correlation, spreads
   reports.py                   terminal tables and Excel export
+  dashboard/                   Streamlit page (app.py), its data, charts and tables
   cli.py                       cplat command
 tests/
+.github/workflows/             tests and scheduled data refresh
+docs/                          dashboard screenshots
 ```

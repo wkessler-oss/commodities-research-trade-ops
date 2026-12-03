@@ -10,7 +10,7 @@ import pandas as pd
 from openpyxl.utils import get_column_letter
 
 from . import fundamentals as fu
-from . import prices, queries
+from . import prices
 from .config import Catalog
 
 PERCENT_PREFIXES = ("ret_", "vol_", "max_drawdown", "pct_of")
@@ -43,8 +43,8 @@ def tables(
 
     def seasonal_history(sid: str) -> pd.DataFrame:
         s = meta[sid]
-        divisor, unit, _ = fu.display_unit(s.unit, s.category, s.frequency)
-        frame = fu.seasonal(queries.series(conn, sid, as_of) / divisor, s.frequency)
+        values, unit = fu.display_series(conn, s, as_of)
+        frame = fu.seasonal(values, s.frequency)
         return frame.rename(columns=lambda c: f"{c} ({unit})" if not is_percent(c) else c)
 
     returns = prices.returns_frame(conn, catalog, as_of)
