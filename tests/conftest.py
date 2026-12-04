@@ -71,3 +71,35 @@ def seed(conn, catalog, seed_value=0):
 @pytest.fixture
 def seeded(conn, catalog):
     return seed(conn, catalog)
+
+
+def put_hourly(conn, symbol, start, end, etf, rng, level=50.0):
+    """Synthetic hourly bars on weekdays: ETFs in NYSE hours, futures nearly round the clock."""
+    rows = []
+    for day in pd.bdate_range(start, end):
+        if etf:
+            local = pd.date_range(day + pd.Timedelta(hours=9, minutes=30), periods=7, freq="h",
+                                  tz="America/New_York")
+            starts = local.tz_convert("UTC")
+        else:
+            starts = pd.date_range(day, periods=23, freq="h", tz="UTC")
+        for t in starts:
+            move = rng.normal(0, 0.003)
+            o, c = level, level * (1 + move)
+            hi = max(o, c) * (1 + abs(rng.normal(0, 0.002)))
+            lo = min(o, c) * (1 - abs(rng.normal(0, 0.002)))
+            rows.append({"start_utc": t.strftime("%Y-%m-%dT%H:%M:%SZ"), "open": round(o, 4),
+                         "high": round(hi, 4), "low": round(lo, 4), "close": round(c, 4),
+                         "volume": 1000.0})
+            level = c
+    db.upsert(conn, db.HOURLY, symbol, rows, NOW)
+
+
+@pytest.fixture
+def desk_db(conn, catalog):
+    """Seeded history plus two months of hourly bars for every instrument."""
+    seed(conn, catalog)
+    rng = np.random.default_rng(3)
+    for i in catalog.instruments:
+        put_hourly(conn, i.symbol, "2026-10-01", "2026-11-30", i.asset_class == "etf", rng)
+    return conn

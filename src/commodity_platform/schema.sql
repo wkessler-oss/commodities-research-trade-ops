@@ -99,3 +99,82 @@ CREATE VIEW IF NOT EXISTS observations_pit AS
 SELECT o.series_id, o.period_end, o.value,
        date(o.period_end, '+' || s.release_lag_days || ' days') AS available_on
 FROM observations o JOIN series s USING (series_id);
+
+-- Simulated trade operations. Every row below is synthetic and says so: the CHECK on
+-- `simulated` means nothing else can be stored here. Prices come from stored market data.
+CREATE TABLE IF NOT EXISTS sim_runs (
+    run_id INTEGER PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    seed INTEGER NOT NULL,
+    first_date TEXT NOT NULL,
+    last_date TEXT NOT NULL,
+    clock_utc TEXT NOT NULL,
+    params TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS accounts (
+    account_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    strategy TEXT NOT NULL,
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1)
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+    order_id TEXT PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES sim_runs (run_id),
+    symbol TEXT NOT NULL REFERENCES instruments (symbol),
+    contract TEXT,                       -- futures contract, e.g. CLF27; NULL for ETFs
+    side TEXT NOT NULL CHECK (side IN ('BUY', 'SELL')),
+    quantity REAL NOT NULL CHECK (quantity > 0),
+    order_type TEXT NOT NULL CHECK (order_type IN ('MARKET', 'LIMIT')),
+    limit_price REAL,
+    trader TEXT NOT NULL,
+    broker TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    arrival_utc TEXT NOT NULL,
+    arrival_price REAL NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('NEW', 'PARTIALLY_FILLED', 'FILLED', 'CANCELLED')),
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1),
+    CHECK ((order_type = 'LIMIT') = (limit_price IS NOT NULL))
+);
+
+CREATE TABLE IF NOT EXISTS executions (
+    exec_id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL REFERENCES orders (order_id),
+    exec_utc TEXT NOT NULL,
+    quantity REAL NOT NULL CHECK (quantity > 0),
+    price REAL NOT NULL,
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1)
+);
+
+-- One row per account's share of a filled order: the trade that confirms and settles.
+CREATE TABLE IF NOT EXISTS allocations (
+    alloc_id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL REFERENCES orders (order_id),
+    account_id TEXT NOT NULL REFERENCES accounts (account_id),
+    quantity REAL NOT NULL CHECK (quantity > 0),
+    price REAL NOT NULL,                 -- the order's average fill price
+    trade_date TEXT NOT NULL,
+    settle_date TEXT NOT NULL,
+    method TEXT NOT NULL CHECK (method IN ('DVP', 'CLEARED')),
+    status TEXT NOT NULL CHECK (status IN ('ALLOCATED', 'CONFIRMED', 'FAILED', 'SETTLED',
+                                           'CLEARED')),
+    broker_ref TEXT,
+    confirmed_utc TEXT,
+    settled_utc TEXT,
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1)
+);
+
+-- Append-only audit trail of every state change.
+CREATE TABLE IF NOT EXISTS lifecycle_events (
+    event_id INTEGER PRIMARY KEY,
+    entity TEXT NOT NULL CHECK (entity IN ('order', 'allocation')),
+    entity_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    at_utc TEXT NOT NULL,
+    detail TEXT,
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1)
+);
+CREATE INDEX IF NOT EXISTS ix_lifecycle_entity ON lifecycle_events (entity, entity_id);
+CREATE INDEX IF NOT EXISTS ix_executions_order ON executions (order_id);
+CREATE INDEX IF NOT EXISTS ix_allocations_order ON allocations (order_id);

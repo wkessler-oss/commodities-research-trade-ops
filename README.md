@@ -4,8 +4,9 @@
 [![Data refresh](https://github.com/wkessler-oss/commodities-research-trade-ops/actions/workflows/refresh.yml/badge.svg)](https://github.com/wkessler-oss/commodities-research-trade-ops/actions/workflows/refresh.yml)
 
 An end-to-end platform covering market data, fundamentals, price analytics, trade
-operations and research. Market and fundamental data are real. Trade data, when that
-module is added, will be simulated and labeled as such.
+operations and research. Market and fundamental data are real. **Trades are simulated**:
+synthetic orders and operations events, priced from real market data, and labeled as
+simulated in the database, the command output and this README.
 
 ## Status
 
@@ -14,7 +15,8 @@ module is added, will be simulated and labeled as such.
 | Data layer: ingestion, storage, data controls | Done |
 | Data layer: fundamentals and price analytics | Done |
 | Dashboard, scheduled refresh and CI | Done |
-| Trade blotter, reconciliation and exceptions | Next |
+| Trade blotter and lifecycle (simulated) | Done |
+| Reconciliation and exception engine, Excel report | Next |
 | Execution quality, risk and controls | Planned |
 | Equity-linked energy model and options view | Planned |
 | Signal backtesting, third commodity | Planned |
@@ -32,6 +34,8 @@ uv run cplat fundamentals   # stocks vs five-year range, crude and gas balances
 uv run cplat prices         # returns, volatility, correlation, Brent-WTI spread
 uv run cplat export         # all research tables to data/research_<date>.xlsx
 uv run cplat dashboard      # Streamlit dashboard at http://localhost:8501
+uv run cplat simulate       # rebuild the simulated trading desk (--seed N)
+uv run cplat blotter        # lifecycle status, orders and latest simulated trades
 uv run pytest
 ```
 
@@ -155,6 +159,53 @@ Trades and Breaks tabs come with the trade-operations module.
 - The rendered page was screenshotted and reviewed in a browser, and the browser console
   logged no errors.
 
+## Trade blotter and lifecycle (simulated)
+
+`trading/`, run by `cplat simulate` and shown by `cplat blotter`.
+
+A simulated desk trades the three futures and three ETFs over the last six months of
+intraday data, about five orders a session across three traders, three brokers and three
+fund accounts. All names are generic. The orders, sizes, timing, allocations and
+operations events are synthetic. **Every price is real.**
+
+- **Orders and fills.** An order arrives in the US day session (futures 08:00–13:30
+  Chicago, ETFs 09:30–16:00 New York) at the open of a stored hourly bar. It works over
+  the next one to four bars. Each fill is priced inside that bar's real high-low range, on
+  the instrument's tick grid. Three in ten orders carry a limit price and fill only where
+  the bar reached it. Anything unfilled at the close is cancelled, done for the day.
+- **Futures contracts.** Each futures trade is in the contract the stored front-month
+  price referred to that day, such as CLF27, from the exchange expiry rules. No trades
+  are simulated from two sessions before an expiry until the price series has switched
+  contracts, so contract and price always agree.
+- **Lifecycle.** Orders go NEW → PARTIALLY_FILLED → FILLED or CANCELLED. Each filled
+  order is allocated to one to three accounts at its average price. Each allocation goes
+  ALLOCATED → CONFIRMED → SETTLED (ETFs, delivery versus payment) or CLEARED (futures,
+  at the clearing house). ETFs settle T+1 on US settlement days, which skip Columbus Day
+  and Veterans Day, and T+2 before 28 May 2024.
+- **Exceptions on purpose.** About 5% of confirmations arrive the next day, 1% never
+  arrive, and 3% of ETF settlements fail and settle one to three days late. These are what
+  reconciliation, the next module, has to find.
+- **Controls in the ledger.** Every change goes through one ledger that rejects an illegal
+  state change, a fill beyond the order size, allocations that do not add up to the fills,
+  and any event dated before the previous one. Each change is written to an append-only
+  `lifecycle_events` table. Database constraints reject any row not marked simulated.
+- **A clock.** Nothing is recorded after the end of the latest stored bar, so recent
+  trades are still unconfirmed or unsettled, as on a real desk. Only completed sessions
+  are traded. The same seed and data give the same desk.
+
+**How it was checked**
+
+- On the stored data, all 1,082 fills of the default run lie inside the real hourly bar
+  they fall in. No limit is breached, no fill precedes its order, and no futures trade
+  falls in a blocked expiry window.
+- That check found a real bug. On the day after Thanksgiving the source's hourly bars
+  start on the half hour and one lasts 30 minutes, so fills had been timed into the next
+  bar. Bars now end where the next one starts, and a test reproduces that day.
+- Tests cover front contracts on and around expiry days, settlement dates across
+  holidays and the T+1 switch, every ledger rule, determinism, the clock, an unfinished
+  session, and the exception rates. Breaking the code on purpose in 22 places made the
+  tests fail in 21. The remaining change cannot alter a result while bars last an hour.
+
 ## Automation
 
 Two GitHub Actions workflows, in `.github/workflows/`.
@@ -165,8 +216,8 @@ Two GitHub Actions workflows, in `.github/workflows/`.
   pipeline's code changes. It runs `refresh`, `check` and `export`, writes the results to
   the run summary, and keeps the workbook and logs as a run artifact for 30 days. A failed
   download or a control error fails the run, and GitHub's default notifications email
-  the failure. The database
-  is carried between runs in the Actions cache, so revisions are tracked run to run.
+  the failure. The database is carried between runs in the Actions cache, so revisions
+  are tracked run to run.
 
 ## Known limits
 
@@ -184,6 +235,9 @@ Two GitHub Actions workflows, in `.github/workflows/`.
   `missing_day` check flags such gaps.
 - Coverage is US only.
 - The dashboard is not hosted. It runs locally on a downloaded store.
+- Simulated fills are drawn uniformly inside each hourly bar's range, so they carry no
+  built-in market impact. Allocation, confirmation and settlement timings are stylized.
+  Futures positions are not rolled or closed before expiry.
 - The Actions cache is not permanent storage: GitHub evicts entries unused for 7 days,
   and turns off scheduled workflows in a repository with no activity for 60 days. Either
   way the next run downloads the full history again; only the revision log restarts.
@@ -202,6 +256,8 @@ src/commodity_platform/
   prices.py                    returns, volatility, correlation, spreads
   reports.py                   terminal tables and Excel export
   dashboard/                   Streamlit page (app.py), its data, charts and tables
+  trading/                     simulated desk: contracts, lifecycle ledger, simulator,
+                               blotter views
   cli.py                       cplat command
 tests/
 .github/workflows/             tests and scheduled data refresh

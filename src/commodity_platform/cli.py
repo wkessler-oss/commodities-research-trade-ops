@@ -1,4 +1,4 @@
-"""Command line: cplat refresh | check | status | fundamentals | prices | export | dashboard."""
+"""Command line for the platform. `cplat --help` lists the commands."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import pandas as pd
 from . import db, quality, reports
 from .config import ROOT, db_path, load_catalog
 from .ingestion.runner import refresh
+from .trading import blotter, simulate
 
 
 def cmd_refresh(conn, catalog, args) -> int:
@@ -94,6 +95,42 @@ def cmd_export(conn, catalog, args) -> int:
     return 0
 
 
+SIMULATED = "SIMULATED TRADES: synthetic orders and operations, real market prices."
+
+
+def cmd_simulate(conn, catalog, args) -> int:
+    params = simulate.Params(seed=args.seed) if args.seed is not None else simulate.Params()
+    counts = simulate.simulate(conn, catalog, params)
+    info = blotter.run_info(conn)
+    print(SIMULATED)
+    print(f"run {info['run_id']}, seed {info['seed']}: {info['first_date']} to "
+          f"{info['last_date']}, clock {info['clock_utc']}")
+    print(", ".join(f"{v} {k}" for k, v in counts.items() if k != "run_id"))
+    return 0
+
+
+def cmd_blotter(conn, catalog, args) -> int:
+    info = blotter.run_info(conn)
+    if info is None:
+        print("No simulated trades yet. Run `cplat simulate`.")
+        return 1
+    print(SIMULATED)
+    print(f"run {info['run_id']}, seed {info['seed']}, {info['first_date']} to "
+          f"{info['last_date']}, clock {info['clock_utc']}")
+    _print("Lifecycle status", blotter.status_summary(conn))
+    orders = blotter.orders(conn)
+    by_symbol = orders.groupby("symbol").agg(
+        orders=("order_id", "size"), limit_orders=("order_type", lambda t: (t == "LIMIT").sum()),
+        cancelled=("status", lambda s: (s == "CANCELLED").sum()),
+        fill_rate=("fill_rate", "mean"))
+    _print("Orders by instrument", by_symbol)
+    columns = ["trade_date", "settle_date", "account_id", "symbol", "contract", "side",
+               "quantity", "price", "notional", "status"]
+    trades = blotter.trades(conn).set_index("alloc_id")
+    _print("Latest trades (allocations)", trades[columns].tail(12))
+    return 0
+
+
 def cmd_dashboard(conn, catalog, args) -> int:
     """Start the Streamlit dashboard on the same store. Stops with Ctrl+C."""
     app = Path(__file__).with_name("dashboard") / "app.py"
@@ -109,7 +146,7 @@ def cmd_dashboard(conn, catalog, args) -> int:
 COMMANDS = {
     "refresh": cmd_refresh, "check": cmd_check, "status": cmd_status,
     "fundamentals": cmd_fundamentals, "prices": cmd_prices, "export": cmd_export,
-    "dashboard": cmd_dashboard,
+    "dashboard": cmd_dashboard, "simulate": cmd_simulate, "blotter": cmd_blotter,
 }
 
 
@@ -120,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="use only data published by this date (analytics commands)")
     parser.add_argument("--out", type=Path, help="export: workbook path")
     parser.add_argument("--port", type=int, help="dashboard: port to serve on")
+    parser.add_argument("--seed", type=int, help="simulate: random seed (default 7)")
     args = parser.parse_args(argv)
     catalog = load_catalog()
     conn = db.connect(db_path())
