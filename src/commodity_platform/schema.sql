@@ -178,3 +178,108 @@ CREATE TABLE IF NOT EXISTS lifecycle_events (
 CREATE INDEX IF NOT EXISTS ix_lifecycle_entity ON lifecycle_events (entity, entity_id);
 CREATE INDEX IF NOT EXISTS ix_executions_order ON executions (order_id);
 CREATE INDEX IF NOT EXISTS ix_allocations_order ON allocations (order_id);
+
+-- Counterparty records as received (simulated): broker confirmations and the custodian's
+-- settlement report. A correction, status change or cancellation is a new version.
+CREATE TABLE IF NOT EXISTS cpty_records (
+    record_id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL CHECK (source IN ('BROKER', 'CUSTODIAN')),
+    counterparty TEXT NOT NULL,
+    ext_ref TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    received_utc TEXT NOT NULL,
+    superseded_utc TEXT,
+    client_ref TEXT,                     -- the desk's allocation id, as quoted
+    account_id TEXT,
+    symbol TEXT,
+    contract TEXT,
+    side TEXT,
+    quantity REAL,
+    price REAL,                          -- broker only
+    amount REAL,                         -- custodian only: cash to settle
+    trade_date TEXT,
+    settle_date TEXT,
+    settle_status TEXT CHECK (settle_status IN ('PENDING', 'FAILED', 'SETTLED')),
+    cancelled INTEGER NOT NULL DEFAULT 0 CHECK (cancelled IN (0, 1)),
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1),
+    UNIQUE (source, ext_ref, version)
+);
+
+-- The errors injected into those records, and when each was corrected (simulated truth,
+-- used only to score the reconciliation engine).
+CREATE TABLE IF NOT EXISTS cpty_injections (
+    injection_id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,
+    counterparty TEXT NOT NULL,
+    ext_ref TEXT NOT NULL,
+    alloc_id TEXT,
+    error TEXT NOT NULL,
+    field TEXT,
+    desk_value TEXT,
+    injected_value TEXT,
+    injected_utc TEXT NOT NULL,
+    corrected_utc TEXT,
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1)
+);
+
+-- Reconciliation results. Derived from simulated trades, so marked simulated too.
+CREATE TABLE IF NOT EXISTS recon_runs (
+    recon_run_id INTEGER PRIMARY KEY,
+    sim_run_id INTEGER NOT NULL REFERENCES sim_runs (run_id),
+    created_at TEXT NOT NULL,
+    first_date TEXT NOT NULL,
+    last_date TEXT NOT NULL,
+    days INTEGER NOT NULL,
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1)
+);
+
+CREATE TABLE IF NOT EXISTS recon_breaks (
+    break_id TEXT PRIMARY KEY,
+    recon_run_id INTEGER NOT NULL REFERENCES recon_runs (recon_run_id),
+    source TEXT NOT NULL,
+    counterparty TEXT NOT NULL,
+    category TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('break', 'exception')),
+    alloc_id TEXT,
+    ext_ref TEXT,
+    trade_date TEXT NOT NULL,
+    field TEXT,
+    desk_value TEXT,
+    cpty_value TEXT,
+    difference REAL,
+    opened_on TEXT NOT NULL,
+    last_seen_on TEXT NOT NULL,
+    resolved_on TEXT,
+    age_days INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('OPEN', 'RESOLVED')),
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1)
+);
+
+-- Each trade's first reconciliation against each source.
+CREATE TABLE IF NOT EXISTS recon_trades (
+    recon_run_id INTEGER NOT NULL REFERENCES recon_runs (recon_run_id),
+    source TEXT NOT NULL,
+    alloc_id TEXT NOT NULL,
+    counterparty TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    first_recon TEXT NOT NULL,
+    clean_first_time INTEGER NOT NULL,
+    ever_broken INTEGER NOT NULL,
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1),
+    PRIMARY KEY (source, alloc_id)
+);
+
+CREATE TABLE IF NOT EXISTS recon_daily (
+    recon_run_id INTEGER NOT NULL REFERENCES recon_runs (recon_run_id),
+    recon_date TEXT NOT NULL,
+    source TEXT NOT NULL,
+    trades INTEGER NOT NULL,
+    new_trades INTEGER NOT NULL,
+    new_with_break INTEGER NOT NULL,
+    open_breaks INTEGER NOT NULL,
+    open_exceptions INTEGER NOT NULL,
+    opened INTEGER NOT NULL,
+    resolved INTEGER NOT NULL,
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1),
+    PRIMARY KEY (recon_date, source)
+);

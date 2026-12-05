@@ -13,6 +13,9 @@ import pandas as pd
 from . import db, quality, reports
 from .config import ROOT, db_path, load_catalog
 from .ingestion.runner import refresh
+from .recon import check as recon_check
+from .recon import report as recon_report
+from .recon import run as recon_run
 from .trading import blotter, simulate
 
 
@@ -131,6 +134,38 @@ def cmd_blotter(conn, catalog, args) -> int:
     return 0
 
 
+def cmd_reconcile(conn, catalog, args) -> int:
+    """Reconcile every day of the simulated desk, print the results, write the workbook."""
+    if blotter.run_info(conn) is None:
+        print("No simulated trades yet. Run `cplat simulate`.")
+        return 1
+    result = recon_run.reconcile_all(conn)
+    stored = recon_run.stored(conn)
+    score = recon_check.score(conn, result)
+    sheets = recon_report.tables(stored, score)
+    run = stored["run"].iloc[0]
+    print(SIMULATED)
+    print(f"Reconciled {run.first_date} to {run.last_date} ({run.days} recon days), "
+          "files as received by 06:00 UTC the next day")
+    for title, name in (("Summary", "Summary"), ("Breaks and exceptions by category",
+                                                 "By category"),
+                        ("By counterparty", "By counterparty"),
+                        ("Open items by age", "Aging (open)")):
+        frame = sheets[name]
+        print(f"\n{title}\n{recon_report.for_terminal(frame) if len(frame) else '(none)'}")
+    columns = ["break_id", "counterparty", "category", "alloc_id", "desk_value", "cpty_value",
+               "opened_on", "age_days"]
+    oldest = sheets["Open items"][columns].head(10)
+    print(f"\nOldest open items\n{recon_report.for_terminal(oldest) if len(oldest) else '(none)'}")
+    totals = score[["expected", "found", "missed", "unexplained"]].sum()
+    print(f"\nEngine check (simulation only): {totals.found} of {totals.expected} expected "
+          f"breaks found exactly, {totals.missed} missed, {totals.unexplained} without cause")
+    path = args.out or ROOT / "data" / f"recon_{run.last_date}.xlsx"
+    recon_report.to_excel(sheets, recon_report.notes(stored, db.utcnow()), path)
+    print(f"wrote {path}")
+    return 0
+
+
 def cmd_dashboard(conn, catalog, args) -> int:
     """Start the Streamlit dashboard on the same store. Stops with Ctrl+C."""
     app = Path(__file__).with_name("dashboard") / "app.py"
@@ -147,6 +182,7 @@ COMMANDS = {
     "refresh": cmd_refresh, "check": cmd_check, "status": cmd_status,
     "fundamentals": cmd_fundamentals, "prices": cmd_prices, "export": cmd_export,
     "dashboard": cmd_dashboard, "simulate": cmd_simulate, "blotter": cmd_blotter,
+    "reconcile": cmd_reconcile,
 }
 
 
@@ -155,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=COMMANDS)
     parser.add_argument("--as-of", type=date.fromisoformat, metavar="YYYY-MM-DD",
                         help="use only data published by this date (analytics commands)")
-    parser.add_argument("--out", type=Path, help="export: workbook path")
+    parser.add_argument("--out", type=Path, help="export, reconcile: workbook path")
     parser.add_argument("--port", type=int, help="dashboard: port to serve on")
     parser.add_argument("--seed", type=int, help="simulate: random seed (default 7)")
     args = parser.parse_args(argv)

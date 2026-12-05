@@ -16,7 +16,8 @@ simulated in the database, the command output and this README.
 | Data layer: fundamentals and price analytics | Done |
 | Dashboard, scheduled refresh and CI | Done |
 | Trade blotter and lifecycle (simulated) | Done |
-| Reconciliation and exception engine, Excel report | Next |
+| Reconciliation and exception engine, Excel report (simulated) | Done |
+| Dashboard Trades and Breaks tabs | Next |
 | Execution quality, risk and controls | Planned |
 | Equity-linked energy model and options view | Planned |
 | Signal backtesting, third commodity | Planned |
@@ -36,6 +37,7 @@ uv run cplat export         # all research tables to data/research_<date>.xlsx
 uv run cplat dashboard      # Streamlit dashboard at http://localhost:8501
 uv run cplat simulate       # rebuild the simulated trading desk (--seed N)
 uv run cplat blotter        # lifecycle status, orders and latest simulated trades
+uv run cplat reconcile      # reconcile them to broker and custodian files; Excel report
 uv run pytest
 ```
 
@@ -143,7 +145,7 @@ store as the command line, through a read-only connection.
   same `as_of` rules as the command line. The data-quality tab always shows the current
   state.
 
-Trades and Breaks tabs come with the trade-operations module.
+Trades and Breaks tabs, over the simulated blotter and the reconciliation, come next.
 
 ![Fundamentals tab](docs/dashboard-fundamentals.png)
 
@@ -183,8 +185,8 @@ operations events are synthetic. **Every price is real.**
   at the clearing house). ETFs settle T+1 on US settlement days, which skip Columbus Day
   and Veterans Day, and T+2 before 28 May 2024.
 - **Exceptions on purpose.** About 5% of confirmations arrive the next day, 1% never
-  arrive, and 3% of ETF settlements fail and settle one to three days late. These are what
-  reconciliation, the next module, has to find.
+  arrive, and 3% of ETF settlements fail and settle one to three days late. Reconciliation,
+  below, has to find them.
 - **Controls in the ledger.** Every change goes through one ledger that rejects an illegal
   state change, a fill beyond the order size, allocations that do not add up to the fills,
   and any event dated before the previous one. Each change is written to an append-only
@@ -206,6 +208,68 @@ operations events are synthetic. **Every price is real.**
   session, and the exception rates. Breaking the code on purpose in 22 places made the
   tests fail in 21. The remaining change cannot alter a result while bars last an hour.
 
+## Reconciliation and exceptions (simulated)
+
+`recon/`, run by `cplat reconcile`, which prints the results and writes
+`data/recon_<date>.xlsx`.
+
+Every day of the simulated desk is reconciled against two counterparty files. Both are
+generated from the blotter with errors injected on purpose (`trading/statements.py`), and
+stored as simulated.
+
+- **The files.** Each broker confirms every allocation it executed, at the average price
+  to 4 decimals. The custodian reports each ETF trade's settlement instruction and status:
+  pending, failed or settled. A correction, status change or cancellation arrives as a new
+  version, so each file can be read as it stood at any moment.
+- **Injected errors.** About 3% of confirmations carry a wrong price, quantity, trade date,
+  settlement date, account or side. The brokers differ: one makes half that rate, one two
+  and a half times it. Some confirmations leave out the desk's reference, a few arrive
+  twice, and now and then a broker books another client's trade to the desk. About 3% of
+  custodian records are missing, or carry a wrong cash amount, quantity or settlement date,
+  or report a status change late. Each is put right one to fifteen settlement days later,
+  or is still open.
+- **Daily cutoff.** Each recon day uses the files as received by 06:00 UTC the next
+  morning. A confirmation that comes in later that day is a break for one day.
+- **Matching.** On the desk's reference first. A record without one is matched on
+  counterparty, account, instrument, side, trade date and quantity, one to one, nearest
+  price first. Matched pairs are compared field by field: prices within 0.0001, which
+  absorbs the brokers' rounding, cash within one cent, everything else exactly.
+- **Categories.** A break is missing at the counterparty, not on the blotter, a duplicate,
+  or a difference in one field: account, instrument, side, quantity, price, amount, trade
+  date, settlement date or status. Separately, an *exception* is a problem both sides agree
+  on: a failed settlement, or a trade still pending after its settlement date.
+- **Break rates and aging.** A break keeps its ID while it is reported on consecutive
+  recon days, and its age counts recon days to resolution, or to today. The workbook gives
+  first-recon break rates, breaks per 100 trades by counterparty and category, open items
+  by age, time to resolve, monthly trends, and every break with both sides' values. Open
+  items older than five days are highlighted.
+
+On the stored data with the default seed, 89.2% of 1,023 trades were clean on their first
+broker recon, and 97.9% of 607 ETF trades on their first custodian recon. Half the 120
+broker breaks were confirmations not in by the cutoff, and the median broker break was resolved
+in one day. Field and record errors per 100 trades come out at 2.0, 5.7 and 9.1 for the
+three brokers, in line with their simulated error rates of half, one and two and a half
+times the base. The oldest open items are the confirmations the simulation never sends:
+they age past 100 days, which is what an aging report is there to show.
+
+**How it was checked**
+
+- The simulation records every error it injects and when it was corrected. From that and
+  the lifecycle events alone, `recon/check.py` works out which breaks a correct engine
+  must report each day, and compares them with the engine's, break by break: category,
+  trade, open day and resolve day. `cplat reconcile` prints the result. On the stored data,
+  over six seeds at the default error rates and six at much higher rates, the engine
+  reported all 5,548 expected breaks exactly, missed none and reported none without cause.
+- The comparison is tested too: dropping one break and inventing another makes it report
+  one missed and one without cause.
+- Unit tests cover each rule on a few rows: tolerance edges, duplicates, unknown
+  references, matching without a reference, missing records, settlement exceptions, a new
+  version replacing the old at the exact moment it arrives, and break ages across gaps.
+- Breaking the code on purpose in 23 places made the tests fail in 21. The other two
+  changes cannot alter a result: one only differs for a record with no quantity, and the
+  other only if a broker and the custodian shared a name.
+- The workbook was rendered and reviewed.
+
 ## Automation
 
 Two GitHub Actions workflows, in `.github/workflows/`.
@@ -213,8 +277,9 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 - **Tests** (`ci.yml`). On every push and pull request: locked install, `ruff`, and the
   full test suite on Python 3.11, 3.12 and 3.13. Tests use no network.
 - **Data refresh** (`refresh.yml`). Weekdays at 22:30 UTC, on demand, and when the
-  pipeline's code changes. It runs `refresh`, `check` and `export`, writes the results to
-  the run summary, and keeps the workbook and logs as a run artifact for 30 days. A failed
+  pipeline's code changes. It runs `refresh`, `check` and `export`, then `simulate` and
+  `reconcile` on the new prices. It writes the results to the run summary, and keeps both
+  workbooks and the logs as a run artifact for 30 days. A failed
   download or a control error fails the run, and GitHub's default notifications email
   the failure. The database is carried between runs in the Actions cache, so revisions
   are tracked run to run.
@@ -238,6 +303,12 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 - Simulated fills are drawn uniformly inside each hourly bar's range, so they carry no
   built-in market impact. Allocation, confirmation and settlement timings are stylized.
   Futures positions are not rolled or closed before expiry.
+- The counterparty files are generated in a clean, fixed layout. Real files differ by
+  counterparty and need parsing and normalizing first. Only trades and settlements are
+  reconciled, not positions or cash balances.
+- A record with no reference and a wrong field matches no trade, so it shows as one trade
+  missing and one unknown, not as a field break. Confirmations the simulation never sends
+  are never chased, so they stay open to the end of the run.
 - The Actions cache is not permanent storage: GitHub evicts entries unused for 7 days,
   and turns off scheduled workflows in a repository with no activity for 60 days. Either
   way the next run downloads the full history again; only the revision log restarts.
@@ -257,7 +328,8 @@ src/commodity_platform/
   reports.py                   terminal tables and Excel export
   dashboard/                   Streamlit page (app.py), its data, charts and tables
   trading/                     simulated desk: contracts, lifecycle ledger, simulator,
-                               blotter views
+                               counterparty files, blotter views
+  recon/                       reconciliation engine, daily run, engine check, report
   cli.py                       cplat command
 tests/
 .github/workflows/             tests and scheduled data refresh

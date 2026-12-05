@@ -8,6 +8,8 @@ priced inside the high-low range of a stored hourly bar at or after arrival.
 The run is deterministic for a given seed and stored data. It replaces any earlier
 simulated data. Events later than the clock (the end of the latest stored bar) are not
 recorded, so recent trades are still working, unconfirmed or unsettled, as on a real desk.
+The brokers' and custodian's records of the same trades, with injected errors, are built
+at the end of the run (statements.py).
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ import pandas as pd
 
 from .. import db, queries
 from ..config import Catalog, Instrument
-from . import contracts
+from . import contracts, statements
 from .lifecycle import Allocation, Ledger, Order
 
 ACCOUNTS = [
@@ -40,8 +42,10 @@ SESSIONS = {
 LOT = {"future": 1, "etf": 100}          # contracts / shares per lot
 LOTS = {"future": (1, 40), "etf": (5, 300)}
 SETTLE_HOUR_UTC = 15                     # DVP settlement time on the settlement date
-SIMULATED_TABLES = ["lifecycle_events", "allocations", "executions", "orders", "accounts",
-                    "sim_runs"]
+# Deleted in this order on each run; reconciliation results go with the trades they cover.
+SIMULATED_TABLES = ["recon_daily", "recon_trades", "recon_breaks", "recon_runs",
+                    "cpty_injections", "cpty_records", "lifecycle_events", "allocations",
+                    "executions", "orders", "accounts", "sim_runs"]
 
 
 @dataclass(frozen=True)
@@ -54,6 +58,13 @@ class Params:
     late_confirm_rate: float = 0.05      # confirmed the next settlement day
     missing_confirm_rate: float = 0.01   # never confirmed by the broker
     settle_fail_rate: float = 0.03       # DVP settlement fails, then settles late
+    # Counterparty records (statements.py)
+    broker_error_rate: float = 0.03      # confirmations with a wrong field, before the
+                                         # broker's quality multiplier
+    no_reference_rate: float = 0.02      # confirmations that omit the desk's reference
+    duplicate_rate: float = 0.005        # confirmations sent twice
+    unknown_trade_rate: float = 0.02     # per broker and session: another client's trade
+    custodian_error_rate: float = 0.03   # settlement records with an error
 
 
 @dataclass(frozen=True)
@@ -156,8 +167,10 @@ def simulate(conn: sqlite3.Connection, catalog: Catalog, params: Params = Params
                 inst = insts[eligible[rng.integers(len(eligible))]]
                 _one_order(ledger, rng, params, run_id, inst, day, seq, bars[inst.symbol][day],
                            sessions[inst.symbol], clock)
+        statements.generate(conn, params, clock)
     counts = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
-              for t in ["orders", "executions", "allocations", "lifecycle_events"]}
+              for t in ["orders", "executions", "allocations", "lifecycle_events",
+                        "cpty_records", "cpty_injections"]}
     return {"run_id": run_id, **counts}
 
 
