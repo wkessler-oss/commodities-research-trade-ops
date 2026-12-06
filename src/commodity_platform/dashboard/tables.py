@@ -12,8 +12,27 @@ import pandas as pd
 from pandas.io.formats.style import Styler
 
 from .. import reports
+from ..recon import report as recon_report
 
 LABELS = {
+    # reconciliation, as in its workbook
+    **recon_report.LABELS,
+    # simulated desk
+    "order_id": "Order", "alloc_id": "Allocation", "account_id": "Account",
+    "contract": "Contract", "side": "Side", "quantity": "Quantity", "price": "Price",
+    "notional": "Notional (USD)", "broker": "Broker", "trader": "Trader",
+    "method": "Settles", "settle_date": "Settle date", "broker_ref": "Broker ref",
+    "confirmed_utc": "Confirmed (UTC)", "settled_utc": "Settled (UTC)",
+    "order_type": "Type", "limit_price": "Limit", "arrival_utc": "Arrived (UTC)",
+    "arrival_price": "Arrival price", "filled": "Filled", "avg_price": "Average price",
+    "fills": "Fills", "fill_rate": "Fill rate", "orders": "Orders",
+    "limit_orders": "Limit orders", "cancelled": "Cancelled", "n": "Count",
+    "entity_id": "ID", "state": "State", "at_utc": "At (UTC)", "version": "Version",
+    "received_utc": "Received (UTC)", "superseded_utc": "Replaced (UTC)",
+    "client_ref": "Our ref, as quoted", "amount": "Cash amount",
+    "settle_status": "Settlement status", "multiplier": "Multiplier",
+    "signed_quantity": "Signed quantity", "first_fill_utc": "First fill (UTC)",
+    "last_fill_utc": "Last fill (UTC)",
     # prices
     "symbol": "Symbol", "name": "Name", "date": "Date", "close": "Close", "unit": "Unit",
     "ret_1d": "1d", "ret_1w": "1w", "ret_1m": "1m", "ret_3m": "3m", "ret_1y": "1y",
@@ -44,10 +63,17 @@ LABELS = {
 SIGNED = {
     "change", "implied_stock_change", "actual_stock_change", "unaccounted", "eia_unaccounted",
     "difference_vs_eia", "net_imports", "implied_storage_change", "actual_storage_change",
-    "residual",
+    "residual", "signed_quantity",
 }
 # Prices keep their quoted precision rather than being rounded by size.
 PRICES = {"close", "low_52w", "high_52w"}
+# Average and arrival prices of simulated trades: four decimals, as brokers confirm them.
+TRADE_PRICES = {"price", "avg_price", "arrival_price", "limit_price"}
+PERCENTS = {"fill_rate", "clean_first_time", "trades_with_break", "first_recon_break_rate",
+            "share"}
+WHOLE = {"quantity", "filled", "signed_quantity", "oldest_open", "multiplier"}
+ONE_DECIMAL = {"median_days_to_resolve", "avg_open_breaks", "breaks_per_100"}
+STALE = "rgba(236, 70, 71, 0.16)"
 EMPTY = "–"
 STAMP = re.compile(r"^(\d{4}-\d\d-\d\d)T(\d\d:\d\d)(:\d\d)?Z?$")
 
@@ -64,8 +90,16 @@ def number_format(field: str, scale: np.ndarray, integer: bool = False,
     """Format for one field. `scale` sets the decimals; `prices` sets them for a price."""
     signed = field.startswith(reports.SIGNED_PREFIXES) or field in SIGNED
     sign = "+" if signed else ""
-    if reports.is_percent(field):
+    if reports.is_percent(field) or field in PERCENTS:
         return f"{{:{sign}.1%}}"
+    if field in WHOLE:
+        return f"{{:{sign},.0f}}"
+    if field in ONE_DECIMAL:
+        return "{:,.1f}"
+    if field == "difference":
+        return "{:+,.4f}"
+    if field in TRADE_PRICES:
+        return "{:,.4f}"
     if integer:
         return f"{{:{sign},.0f}}"
     if field in PRICES:
@@ -128,3 +162,28 @@ def styled(frame: pd.DataFrame, rows_are_fields: bool = False,
         styler = styler.format(formats, subset=pd.IndexSlice[[frame.index[r]], :],
                                na_rep=EMPTY)
     return styler
+
+
+def highlight(styler: Styler, rows, colour: str = STALE) -> Styler:
+    """Shade the rows where `rows` is true (positional, as `styled` numbers them)."""
+    flags = np.asarray(rows, bool)
+    return styler.apply(
+        lambda r: [f"background-color: {colour}" if flags[r.name] else ""] * len(r), axis=1)
+
+
+def card(row: pd.Series) -> pd.DataFrame:
+    """One record as label/value pairs, formatted as text, with empty fields left out.
+    Streamlit shows a missing number as "None", so a single record reads better this way."""
+    items = []
+    for field, value in row.items():
+        if value is None or value == "" or (isinstance(value, float) and np.isnan(value)):
+            continue
+        field = str(field)
+        if isinstance(value, int | float | np.number) and not isinstance(value, bool):
+            # Prices and other named fields are formatted before `integer` is read.
+            whole = float(value).is_integer()
+            text = number_format(field, np.array([float(value)]), integer=whole).format(value)
+        else:
+            text = STAMP.sub(r"\1 \2", str(value))
+        items.append((LABELS.get(field, field), text))
+    return pd.DataFrame(items, columns=["Item", "Value"])

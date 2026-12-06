@@ -243,7 +243,7 @@ def result(noisy):
 
 
 def test_engine_finds_every_injected_error_and_nothing_else(noisy, result):
-    score = check.score(noisy, result)
+    score = check.score(noisy, result.days, result.breaks)
     assert score.missed.sum() == 0 and score.unexplained.sum() == 0
     assert (score.found == score.expected).all()
     expected = {*check.EXPECTED.values(), "MISSING_AT_BROKER", "SETTLEMENT_FAIL",
@@ -257,10 +257,12 @@ def test_the_score_notices_a_wrong_engine(noisy, result):
     breaks = result.breaks
     wrong = pd.concat([breaks.iloc[1:], breaks.iloc[[0]].assign(category="PRICE",
                                                                 alloc_id="X")])
-    score = check.score(noisy, run.Result(result.recon_run_id, result.days,
-                                          result.daily_breaks, wrong, result.trades,
-                                          result.daily))
+    score = check.score(noisy, result.days, wrong)
     assert (score.missed.sum(), score.unexplained.sum()) == (1, 1)
+    # Stored results, with dates as text, score the same as the run's own.
+    s = run.stored(noisy)
+    stored = check.score(noisy, sorted(set(s["daily"].recon_date)), s["breaks"])
+    assert stored.equals(check.score(noisy, result.days, result.breaks))
 
 
 def test_recon_days_and_cutoffs(noisy, result):
@@ -314,7 +316,7 @@ def test_no_recon_day_before_the_first_cutoff(desk_db, catalog):
 
 def test_report_tables(noisy, result):
     s = run.stored(noisy)
-    t = report.tables(s, check.score(noisy, result))
+    t = report.tables(s, check.score(noisy, result.days, result.breaks))
     summary = t["Summary"].set_index("source")
     trades = s["trades"]
     for source, group in trades.groupby("source"):
@@ -337,7 +339,7 @@ def test_report_tables(noisy, result):
 
 def test_workbook(noisy, result, tmp_path):
     s = run.stored(noisy)
-    path = report.to_excel(report.tables(s, check.score(noisy, result)),
+    path = report.to_excel(report.tables(s, check.score(noisy, result.days, result.breaks)),
                            report.notes(s, pd.Timestamp("2026-12-01T00:00:00Z")),
                            tmp_path / "recon.xlsx")
     book = load_workbook(path)

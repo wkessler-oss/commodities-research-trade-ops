@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from typing import BinaryIO
 
 import numpy as np
 import pandas as pd
@@ -221,8 +222,11 @@ HEADER = PatternFill("solid", fgColor="E2E8F0")
 STALE = PatternFill("solid", fgColor="FDE2E1")
 
 
-def to_excel(sheets: dict[str, pd.DataFrame], notes_frame: pd.DataFrame, path: Path) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
+def to_excel(sheets: dict[str, pd.DataFrame], notes_frame: pd.DataFrame,
+             path: Path | BinaryIO) -> Path | BinaryIO:
+    """Write the workbook to a file, or to a buffer (for a download)."""
+    if isinstance(path, Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
     with pd.ExcelWriter(path, engine="openpyxl") as writer:
         notes_frame.rename(columns=str.title).to_excel(writer, sheet_name="Notes", index=False)
         sheet = writer.sheets["Notes"]

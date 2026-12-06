@@ -127,3 +127,33 @@ def bars_with_limits(series: pd.Series, title: str, limit: float) -> alt.LayerCh
     rules = alt.Chart(pd.DataFrame({"y": [-limit, limit]})).mark_rule(
         color=NEGATIVE, strokeDash=[5, 4]).encode(y="y:Q")
     return alt.layer(bars, rules).properties(height=HEIGHT)
+
+
+def stacked_bars(wide: pd.DataFrame, title: str, fmt: str, scale: alt.Scale,
+                 axis_fmt: str | None = None) -> alt.Chart:
+    """One bar per row (a week), stacked by column, coloured by a fixed scale."""
+    long = _long(wide, "value")
+    long = long[long.value != 0]
+    return alt.Chart(long).mark_bar(stroke="white", strokeWidth=1).encode(
+        x=alt.X("date:O", timeUnit="yearmonthdate", title=None,
+                axis=alt.Axis(format="%d %b", labelAngle=0, labelOverlap=True)),
+        y=alt.Y("sum(value):Q", title=title, axis=alt.Axis(format=axis_fmt or fmt)),
+        color=alt.Color("series:N", title=None, scale=scale, legend=LEGEND),
+        order=alt.Order("series:N"),
+        tooltip=[alt.Tooltip("date:T", title="Week ending", format="%d %b %Y"),
+                 alt.Tooltip("series:N", title="Instrument"),
+                 alt.Tooltip("value:Q", format=fmt, title=title)],
+    ).properties(height=HEIGHT)
+
+
+def category_bars(counts: pd.DataFrame, scale: alt.Scale) -> alt.Chart:
+    """Horizontal bars per category, biggest first, stacked by source."""
+    order = counts.drop_duplicates("label").label.tolist()
+    return alt.Chart(counts).mark_bar(stroke="white", strokeWidth=1).encode(
+        y=alt.Y("label:N", sort=order, title=None, axis=alt.Axis(labelLimit=200)),
+        x=alt.X("raised:Q", title="Breaks raised", axis=alt.Axis(tickMinStep=1)),
+        color=alt.Color("source:N", title=None, scale=scale, legend=LEGEND),
+        tooltip=[alt.Tooltip("label:N", title="Category"),
+                 alt.Tooltip("source:N", title="Source"),
+                 alt.Tooltip("raised:Q", title="Raised")],
+    ).properties(height=alt.Step(24))

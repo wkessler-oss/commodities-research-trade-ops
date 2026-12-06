@@ -17,8 +17,8 @@ simulated in the database, the command output and this README.
 | Dashboard, scheduled refresh and CI | Done |
 | Trade blotter and lifecycle (simulated) | Done |
 | Reconciliation and exception engine, Excel report (simulated) | Done |
-| Dashboard Trades and Breaks tabs | Next |
-| Execution quality, risk and controls | Planned |
+| Dashboard Trades and Breaks tabs (simulated) | Done |
+| Execution quality, risk and controls | Next |
 | Equity-linked energy model and options view | Planned |
 | Signal backtesting, third commodity | Planned |
 
@@ -139,13 +139,26 @@ store as the command line, through a read-only connection.
 - **Fundamentals.** Headline stocks and production against the five-year average. Any
   headline series against its shaded five-year range. Weekly and monthly snapshot tables,
   the weekly crude balance with its reconciliation to EIA, and the monthly gas balance.
+- **Trades (simulated).** Orders, fill rate, traded value, and trades awaiting
+  confirmation or with a failed settlement. Traded value by week and instrument, orders
+  and allocations by lifecycle state, and the blotter, filtered by instrument, status and
+  account. A trade lookup shows any order with its full audit trail in time order.
+- **Breaks (simulated).** Open breaks, those open over five days, the first-recon clean
+  rate against each source, and open exceptions. Open items by day and breaks raised by
+  category. Open items oldest first, shaded once stale. Picking any break shows its
+  values on both sides, every version of the counterparty record behind it, and the
+  trade's audit trail. Break rates by counterparty, aging, monthly trends, the engine
+  check, and the same workbook as `cplat reconcile` to download.
 - **Data quality.** Findings from the last `cplat check`, the latest download attempt
   and last success for every dataset, and the revision log.
-- **Point in time.** A sidebar switch views everything as of an earlier date, using the
-  same `as_of` rules as the command line. The data-quality tab always shows the current
-  state.
+- **Point in time.** A sidebar switch views markets and fundamentals as of an earlier
+  date, using the same `as_of` rules as the command line. The other tabs always show the
+  current state.
 
-Trades and Breaks tabs, over the simulated blotter and the reconciliation, come next.
+The Trades and Breaks tabs carry a "Simulated" banner, and say how to create the data
+(`cplat simulate`, then `cplat reconcile`) when the store has none.
+
+![Breaks tab](docs/dashboard-breaks.png)
 
 ![Fundamentals tab](docs/dashboard-fundamentals.png)
 
@@ -153,11 +166,19 @@ Trades and Breaks tabs, over the simulated blotter and the reconciliation, come 
 
 - Tests run the page headlessly (Streamlit's `AppTest`) on synthetic history: every tab
   renders, the as-of view hides later data, and an empty store offers a download and
-  writes nothing until asked.
+  writes nothing until asked. On a simulated and reconciled store, the blotter follows
+  its filters and picking an order or a break renders its detail; before
+  reconciliation, the Breaks tab says what to run.
+- The desk views agree with their sources: weekly traded value sums to the blotter's
+  notional, open items by day end at the stored open count, category counts add up to
+  the breaks raised, and a corrected price break shows the wrong record and then its
+  correction.
 - The volatility chart's last point equals the price summary's 20-day volatility. The
   growth chart starts at 100 and carries a level across another market's holiday. Number
   formats and colours have their own tests.
-- Each test was checked by breaking the code it covers: nine planted bugs, all caught.
+- Each test was checked by breaking the code it covers: nine planted bugs in the first
+  three tabs, all caught, and 21 in the Trades and Breaks code, of which 20 were caught.
+  The other cannot change a result: it alters a number format that prices never reach.
 - The rendered page was screenshotted and reviewed in a browser, and the browser console
   logged no errors.
 
@@ -326,7 +347,8 @@ src/commodity_platform/
   rolls.py                     futures last trading days
   prices.py                    returns, volatility, correlation, spreads
   reports.py                   terminal tables and Excel export
-  dashboard/                   Streamlit page (app.py), its data, charts and tables
+  dashboard/                   Streamlit page (app.py), its data (data.py, desk.py),
+                               charts and tables
   trading/                     simulated desk: contracts, lifecycle ledger, simulator,
                                counterparty files, blotter views
   recon/                       reconciliation engine, daily run, engine check, report

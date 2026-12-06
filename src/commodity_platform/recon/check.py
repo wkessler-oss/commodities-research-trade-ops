@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 
 from . import engine
-from .run import Result, cutoff, desk_trades, stamp
+from .run import cutoff, desk_trades, stamp
 
 # Which break each injected error should produce. NO_REFERENCE should produce none: the
 # record is matched on its economics instead.
@@ -74,21 +74,25 @@ def expected_daily(conn: sqlite3.Connection, days: list[pd.Timestamp]) -> pd.Dat
     return pd.concat(rows, ignore_index=True)
 
 
-def score(conn: sqlite3.Connection, result: Result) -> pd.DataFrame:
+def score(conn: sqlite3.Connection, days: list[pd.Timestamp],
+          breaks: pd.DataFrame) -> pd.DataFrame:
     """Per source and category: breaks expected, reported, found exactly, missed, and
-    reported without cause. A record sent without the desk's reference must match on its
-    economics; if it did not, it shows here as a missing and an unknown trade."""
-    expected = engine.episodes(expected_daily(conn, result.days), result.days)
-    actual = result.breaks
+    reported without cause. `breaks` are the engine's, as returned or as stored.
+
+    A record sent without the desk's reference must match on its economics; if it did
+    not, it shows here as a missing and an unknown trade."""
+    days = [pd.Timestamp(d) for d in days]
+    expected = engine.episodes(expected_daily(conn, days), days)
 
     def keyed(frame):
         out = frame[MATCH].copy()
         for c in ("alloc_id", "ext_ref"):
             out[c] = out[c].fillna("")
-        out["resolved_on"] = out.resolved_on.astype("datetime64[ns]")
+        for c in ("opened_on", "resolved_on"):
+            out[c] = pd.to_datetime(out[c]).astype("datetime64[ns]")
         return out
 
-    both = keyed(expected).merge(keyed(actual), how="outer", on=MATCH, indicator=True)
+    both = keyed(expected).merge(keyed(breaks), how="outer", on=MATCH, indicator=True)
     both["found"] = both._merge == "both"
     both["missed"] = both._merge == "left_only"
     both["unexplained"] = both._merge == "right_only"

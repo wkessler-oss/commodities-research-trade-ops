@@ -1,12 +1,14 @@
-"""Streamlit dashboard: markets, fundamentals and data quality. Run with `cplat dashboard`.
+"""Streamlit dashboard: markets, fundamentals, the simulated desk, its reconciliation, and
+data quality. Run with `cplat dashboard`.
 
 It reads the same SQLite store as the command line and never changes stored data, except
-for the first-run download offered when the store is empty.
+for the first-run download offered when the store is empty. The Trades and Breaks tabs
+show simulated trades and are labeled as such.
 """
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -16,13 +18,18 @@ from commodity_platform import db, quality
 from commodity_platform.config import db_path, load_catalog
 from commodity_platform.dashboard import charts, tables
 from commodity_platform.dashboard import data as dd
+from commodity_platform.dashboard import desk as dk
 from commodity_platform.ingestion.runner import refresh
+from commodity_platform.recon import report as recon_report
 
 # Short labels for the price tiles; the full name is in each tile's help.
 SHORT = {"CL": "WTI", "BZ": "Brent", "NG": "Henry Hub gas", "USO": "Crude ETF (USO)",
          "UNG": "Gas ETF (UNG)", "XLE": "Energy equities (XLE)"}
 HEADLINE = ["WCESTUS1", "W_EPC0_SAX_YCUOK_MBBL", "NW2_EPG0_SWO_R48_BCF", "WCRFPUS2"]
 BALANCE_WEEKS, BALANCE_MONTHS = 8, 12
+SIMULATED = ("**Simulated.** Orders, fills, allocations, confirmations, settlements and "
+             "counterparty files are synthetic, made by `cplat simulate`. Every price is real "
+             "market data.")
 
 
 @st.cache_data(show_spinner="Computing analytics...", max_entries=8)
@@ -35,9 +42,31 @@ def snapshot(path: str, modified: float, as_of: date | None) -> dd.Snapshot:
         conn.close()
 
 
-def table(frame: pd.DataFrame, height: int | None = None, **options) -> None:
-    st.dataframe(tables.styled(frame, **options), width="stretch", height=height or "auto",
-                 hide_index=True)
+@st.cache_data(show_spinner="Reading the simulated desk...", max_entries=4)
+def desk_snapshot(path: str, modified: float) -> dk.Desk | None:
+    conn = dd.connect_read_only(Path(path))
+    try:
+        return dk.load(conn)
+    finally:
+        conn.close()
+
+
+@st.cache_data(show_spinner=False, max_entries=2)
+def recon_workbook(path: str, modified: float) -> bytes:
+    return dk.workbook(desk_snapshot(path, modified), datetime.now(UTC))
+
+
+def card(row: pd.Series) -> None:
+    items = tables.card(row)
+    # Tall enough for every row: 35px a row plus the header.
+    st.dataframe(items, width="stretch", hide_index=True, height=35 * (len(items) + 1) + 3)
+
+
+def table(frame: pd.DataFrame, height: int | None = None, stale=None, **options) -> None:
+    styler = tables.styled(frame, **options)
+    if stale is not None:
+        styler = tables.highlight(styler, stale)
+    st.dataframe(styler, width="stretch", height=height or "auto", hide_index=True)
 
 
 def pct(value: float) -> str | None:
@@ -80,7 +109,8 @@ def sidebar(latest: date) -> date | None:
     st.sidebar.divider()
     st.sidebar.caption(
         "Market and fundamental data are real: US Energy Information Administration and "
-        "Yahoo Finance. Nothing here is simulated."
+        "Yahoo Finance. The Trades and Breaks tabs are simulated: synthetic trades, priced "
+        "from that real data. The cutoff does not apply to them."
     )
     return as_of
 
@@ -216,6 +246,186 @@ def fundamentals(snap: dd.Snapshot, catalog) -> None:
                    f"(mean {gas.residual.mean():+.2f} bcf/d over the stored history).")
 
 
+def trades(desk: dk.Desk | None, catalog) -> None:
+    st.warning(SIMULATED, icon=":material/science:")
+    if desk is None:
+        st.info("No simulated trades yet. Run `uv run cplat simulate`.")
+        return
+    run = desk.run
+    st.caption(f"Run {run['run_id']}, seed {run['seed']}: trade dates {run['first_date']} "
+               f"to {run['last_date']}. Clock {run['clock_utc'].replace('T', ' ')[:16]} UTC, "
+               "the end of the latest stored price bar; nothing later is recorded.")
+    h = dk.headline(desk)
+    cols = st.columns(5)
+    cols[0].metric("Orders", f"{h['orders']:,}")
+    cols[1].metric("Fill rate", f"{h['fill_rate']:.1%}",
+                   help="Quantity filled over quantity ordered. Limit orders the market did "
+                        "not reach are cancelled at the close.")
+    cols[2].metric("Traded value", f"${h['notional'] / 1e6:,.0f}m",
+                   help="Gross notional of all allocations, in US dollars.")
+    cols[3].metric("Awaiting confirmation", h["awaiting_confirmation"],
+                   help="Allocations the broker has not confirmed by the clock.")
+    cols[4].metric("Failed settlements open", h["failed_open"],
+                   help="ETF trades whose delivery failed and have not yet settled.")
+
+    symbols = [i.symbol for i in catalog.instruments]
+    left, right = st.columns([3, 2])
+    with left:
+        st.subheader("Traded value by week")
+        weekly = dk.weekly_notional(desk.trades, symbols)
+        st.altair_chart(charts.stacked_bars(
+            weekly / 1e6, "USD millions", ",.1f", charts.symbol_scale(symbols, list(weekly)),
+            axis_fmt=",.0f"), width="stretch")
+        st.caption("Gross notional of allocations, by trade date. Futures notional is "
+                   "price × contract size × contracts.")
+    with right:
+        st.subheader("Lifecycle")
+        table(dk.lifecycle_table(desk.status))
+        st.caption("Orders: NEW → PARTIALLY_FILLED → FILLED or CANCELLED. Allocations: "
+                   "ALLOCATED → CONFIRMED → SETTLED (ETFs, delivery versus payment), via "
+                   "FAILED if late, or CLEARED (futures).")
+
+    st.subheader("Blotter")
+    left, mid, right = st.columns(3)
+    all_status = sorted(desk.trades.status.unique())
+    accounts = sorted(desk.trades.account_id.unique())
+    picked = left.multiselect("Instruments", symbols, default=symbols, key="desk_symbols")
+    status = mid.multiselect("Status", all_status, default=all_status, key="desk_status")
+    acct = right.multiselect("Accounts", accounts, default=accounts, key="desk_accounts")
+    shown = dk.filter_trades(desk.trades, picked, status, acct)
+    columns = ["trade_date", "alloc_id", "account_id", "symbol", "contract", "side",
+               "quantity", "price", "notional", "broker", "status", "settle_date",
+               "broker_ref"]
+    st.caption(f"{len(shown):,} of {len(desk.trades):,} allocations, latest first. Each is "
+               "one account's share of an order, at the order's average fill price.")
+    table(shown[columns], height=380)
+
+    st.subheader("Trade lookup")
+    order_ids = desk.orders.sort_values("order_id", ascending=False).order_id.tolist()
+    order_id = st.selectbox("Order", order_ids, key="desk_order")
+    if order_id:
+        order = desk.orders.set_index("order_id", drop=False).loc[order_id]
+        left, right = st.columns([2, 3])
+        with left:
+            card(order[["order_id", "trade_date", "symbol", "contract", "side", "order_type",
+                        "quantity", "limit_price", "arrival_utc", "arrival_price", "filled",
+                        "avg_price", "fills", "broker", "trader", "status"]])
+        with right:
+            st.markdown("**Audit trail**")
+            table(dk.trail(desk, order_id))
+            st.caption("Every state change, in time order. The ledger rejects illegal moves "
+                       "and any event dated before the previous one.")
+
+    st.subheader("Orders by instrument")
+    table(dk.by_instrument(desk.orders))
+
+
+def breaks(desk: dk.Desk | None, path: Path) -> None:
+    st.warning(SIMULATED + " Errors were injected into the counterparty files on purpose.",
+               icon=":material/science:")
+    if desk is None:
+        st.info("No simulated trades yet. Run `uv run cplat simulate`, then "
+                "`uv run cplat reconcile`.")
+        return
+    if desk.recon is None:
+        st.info("Not reconciled yet. Run `uv run cplat reconcile`.")
+        return
+    run = desk.recon["run"].iloc[0]
+    st.caption(f"Recon days {run.first_date} to {run.last_date} ({run.days} days). Each uses "
+               "the broker and custodian files as received by 06:00 UTC the next morning.")
+    h = dk.break_headline(desk)
+    cols = st.columns(5)
+    cols[0].metric("Open breaks", h["open_breaks"],
+                   help="Disagreements with a broker or the custodian, unresolved on the last "
+                        "recon day.")
+    cols[1].metric(f"Open over {recon_report.STALE_AFTER} days", h["stale"])
+    cols[2].metric("Clean first time, broker", f"{h['clean_broker']:.1%}",
+                   help="Share of trades with no break on the first day they were "
+                        "reconciled against the broker's confirmations.")
+    cols[3].metric("Clean first time, custodian", f"{h['clean_custodian']:.1%}",
+                   help="The same, for ETF trades against the custodian's settlement report.")
+    cols[4].metric("Open exceptions", h["open_exceptions"],
+                   help="Problems both sides agree on: a failed settlement, or a trade still "
+                        "pending after its settlement date.")
+
+    left, right = st.columns(2)
+    with left:
+        st.subheader("Open items by day")
+        over_time = dk.open_over_time(desk.recon["daily"])
+        st.altair_chart(charts.lines(over_time, "Open", ",.0f",
+                                     charts.named_scale(list(over_time.columns)), zero=True),
+                        width="stretch")
+        st.caption("Breaks and exceptions open at each recon day's cutoff.")
+    with right:
+        st.subheader("Breaks raised by category")
+        counts = dk.category_counts(desk.recon["breaks"])
+        st.altair_chart(charts.category_bars(counts, charts.named_scale(
+            list(dk.SOURCES.values()))), width="stretch")
+        st.caption("Missing records include confirmations that arrived after the cutoff, "
+                   "which resolve the next day.")
+
+    st.subheader("Open items")
+    sources = st.multiselect("Source", list(dk.SOURCES), default=list(dk.SOURCES),
+                             format_func=dk.SOURCES.get, key="break_sources")
+    items = dk.open_items(desk, sources)
+    stale_after = recon_report.STALE_AFTER
+    columns = ["break_id", "counterparty", "category", "alloc_id", "ext_ref", "trade_date",
+               "desk_value", "cpty_value", "opened_on", "age_days"]
+    table(items[columns], height=320, stale=items.age_days > stale_after)
+    st.caption(f"Oldest first. Shaded: open more than {stale_after} recon days. Age counts "
+               "recon days since the break opened.")
+
+    st.subheader("Break detail")
+    all_breaks = desk.recon["breaks"].set_index("break_id")
+    names = {b: f"{b} · {dk.label(r.category)} · "
+                f"{r.alloc_id if isinstance(r.alloc_id, str) else r.ext_ref} · "
+                f"{r.status.lower()}" for b, r in all_breaks.iterrows()}
+    # Open items first, oldest first, then the rest.
+    choices = items.break_id.tolist() + sorted(set(all_breaks.index) - set(items.break_id))
+    break_id = st.selectbox("Break", choices, key="break_id", format_func=names.get)
+    if break_id:
+        row = all_breaks.loc[break_id]
+        left, right = st.columns([2, 3])
+        with left:
+            card(pd.concat([pd.Series({"break_id": break_id}),
+                            row.drop(["last_seen_on"])]))
+        with right:
+            records = dk.records_for(desk, row)
+            st.markdown(f"**{dk.SOURCES[row.source]} records** behind it, every version")
+            if records.empty:
+                st.caption("None received.")
+            else:
+                table(records)
+            if isinstance(row.alloc_id, str):
+                st.markdown("**The trade's audit trail**")
+                table(dk.trail(desk, dk.order_of(row.alloc_id)))
+
+    st.subheader("By counterparty")
+    table(desk.sheets["By counterparty"])
+    st.caption("Missing: trades the counterparty had not reported by the cutoff. Field and "
+               "record errors: everything else, including duplicates and unknown trades.")
+    st.subheader("Open items by age")
+    table(desk.sheets["Aging (open)"])
+    with st.expander("By category, monthly, and time to resolve"):
+        table(desk.sheets["By category"])
+        table(desk.sheets["Monthly"])
+        table(desk.sheets["Time to resolve"])
+
+    score = desk.recon["score"]
+    totals = score[["expected", "found", "missed", "unexplained"]].sum()
+    st.subheader("Engine check")
+    st.caption(f"Simulation only. Of {totals.expected} breaks the injected errors and "
+               f"lifecycle events must cause, the engine found {totals.found} exactly (same "
+               f"category, trade, open day and resolve day), missed {totals.missed}, and "
+               f"raised {totals.unexplained} without cause.")
+    with st.expander("By category"):
+        table(score)
+    st.download_button(
+        "Download the reconciliation workbook", recon_workbook(str(path), path.stat().st_mtime),
+        file_name=f"recon_{run.last_date}.xlsx", icon=":material/download:",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
 def data_quality(snap: dd.Snapshot) -> None:
     st.caption("Findings are reported and logged; stored data is never altered. "
                "**error**: the data is wrong or missing and downstream numbers cannot be "
@@ -274,12 +484,17 @@ def main() -> None:
     st.title("Commodities research platform")
     st.caption(f"US crude and natural gas. Data {'as of ' + str(as_of) if as_of else 'latest'}"
                f"; newest stored date {latest}.")
-    tab_markets, tab_fundamentals, tab_quality = st.tabs(
-        ["Markets", "Fundamentals", "Data quality"])
+    desk = desk_snapshot(str(path), path.stat().st_mtime)
+    tab_markets, tab_fundamentals, tab_trades, tab_breaks, tab_quality = st.tabs(
+        ["Markets", "Fundamentals", "Trades", "Breaks", "Data quality"])
     with tab_markets:
         markets(snap, catalog)
     with tab_fundamentals:
         fundamentals(snap, catalog)
+    with tab_trades:
+        trades(desk, catalog)
+    with tab_breaks:
+        breaks(desk, path)
     with tab_quality:
         data_quality(snap)
 

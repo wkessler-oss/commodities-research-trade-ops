@@ -141,7 +141,7 @@ def cmd_reconcile(conn, catalog, args) -> int:
         return 1
     result = recon_run.reconcile_all(conn)
     stored = recon_run.stored(conn)
-    score = recon_check.score(conn, result)
+    score = recon_check.score(conn, result.days, result.breaks)
     sheets = recon_report.tables(stored, score)
     run = stored["run"].iloc[0]
     print(SIMULATED)
