@@ -12,6 +12,7 @@ import pandas as pd
 
 from . import db, quality, reports
 from .config import ROOT, db_path, load_catalog
+from .execution import report as exec_report
 from .ingestion.runner import refresh
 from .recon import check as recon_check
 from .recon import report as recon_report
@@ -166,6 +167,34 @@ def cmd_reconcile(conn, catalog, args) -> int:
     return 0
 
 
+def cmd_execution(conn, catalog, args) -> int:
+    """Execution quality of the simulated orders against real market data."""
+    info = blotter.run_info(conn)
+    if info is None:
+        print("No simulated trades yet. Run `cplat simulate`.")
+        return 1
+    sheets = exec_report.tables(conn, catalog)
+    print(SIMULATED)
+    print(f"Execution quality, trade dates {info['first_date']} to {info['last_date']}. "
+          "Costs in basis points; positive is a cost.")
+    cost_columns = ["orders", "fill_rate", "arrival_bps", "interval_vwap_bps",
+                    "shortfall_bps", "beat_vwap", "range_position", "participation"]
+    for title, name, key in (("All orders", "Summary", "group"),
+                             ("By order type", "By order type", "order_type"),
+                             ("By instrument", "By instrument", "symbol"),
+                             ("By broker", "By broker", "broker")):
+        print(f"\n{title}\n{exec_report.for_terminal(sheets[name][[key, *cost_columns]])}")
+    print(f"\nLiquidity\n{exec_report.for_terminal(sheets['Liquidity'])}")
+    flagged = sheets["Outliers"]
+    print(f"\nOutliers: {len(flagged)} of {len(sheets['Orders'])} orders")
+    if len(flagged):
+        print(exec_report.for_terminal(flagged))
+    path = args.out or ROOT / "data" / f"execution_{info['last_date']}.xlsx"
+    exec_report.to_excel(sheets, exec_report.notes(info, db.utcnow()), path)
+    print(f"wrote {path}")
+    return 0
+
+
 def cmd_dashboard(conn, catalog, args) -> int:
     """Start the Streamlit dashboard on the same store. Stops with Ctrl+C."""
     app = Path(__file__).with_name("dashboard") / "app.py"
@@ -182,7 +211,7 @@ COMMANDS = {
     "refresh": cmd_refresh, "check": cmd_check, "status": cmd_status,
     "fundamentals": cmd_fundamentals, "prices": cmd_prices, "export": cmd_export,
     "dashboard": cmd_dashboard, "simulate": cmd_simulate, "blotter": cmd_blotter,
-    "reconcile": cmd_reconcile,
+    "reconcile": cmd_reconcile, "execution": cmd_execution,
 }
 
 
@@ -191,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=COMMANDS)
     parser.add_argument("--as-of", type=date.fromisoformat, metavar="YYYY-MM-DD",
                         help="use only data published by this date (analytics commands)")
-    parser.add_argument("--out", type=Path, help="export, reconcile: workbook path")
+    parser.add_argument("--out", type=Path, help="export, reconcile, execution: workbook path")
     parser.add_argument("--port", type=int, help="dashboard: port to serve on")
     parser.add_argument("--seed", type=int, help="simulate: random seed (default 7)")
     args = parser.parse_args(argv)

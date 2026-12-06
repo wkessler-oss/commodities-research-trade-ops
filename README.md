@@ -18,7 +18,8 @@ simulated in the database, the command output and this README.
 | Trade blotter and lifecycle (simulated) | Done |
 | Reconciliation and exception engine, Excel report (simulated) | Done |
 | Dashboard Trades and Breaks tabs (simulated) | Done |
-| Execution quality, risk and controls | Next |
+| Execution quality (simulated orders, real prices) | Done |
+| Risk and pre-trade limit checks | Next |
 | Equity-linked energy model and options view | Planned |
 | Signal backtesting, third commodity | Planned |
 
@@ -38,6 +39,7 @@ uv run cplat dashboard      # Streamlit dashboard at http://localhost:8501
 uv run cplat simulate       # rebuild the simulated trading desk (--seed N)
 uv run cplat blotter        # lifecycle status, orders and latest simulated trades
 uv run cplat reconcile      # reconcile them to broker and custodian files; Excel report
+uv run cplat execution      # execution quality against real market data; Excel report
 uv run pytest
 ```
 
@@ -291,6 +293,57 @@ they age past 100 days, which is what an aging report is there to show.
   other only if a broker and the custodian shared a name.
 - The workbook was rendered and reviewed.
 
+## Execution quality (simulated orders)
+
+`execution/`, run by `cplat execution`, which prints the results and writes
+`data/execution_<date>.xlsx`.
+
+Each simulated order that finished, filled or cancelled at the close, is measured against
+benchmarks from the stored market data. Costs are in basis points of the benchmark, and
+positive is a cost: bought above it, or sold below it.
+
+- **Benchmarks.** Arrival: the open of the hourly bar the order arrived in. Interval
+  VWAP: the volume-weighted typical price, (high + low + close) / 3, of the bars it worked
+  in. Day VWAP over the day session, and the close.
+- **Range position.** Where the average price sits in the high-low range of the bars it
+  worked in: 0 the best price available, 1 the worst.
+- **Implementation shortfall.** Cost against arrival on what filled, plus the move from
+  arrival to the close on what did not, over the order's value at arrival. It prices the
+  risk of not finishing.
+- **Liquidity.** Participation in the market's volume over the same bars, order size
+  against the average daily volume of the 20 sessions before, median hourly volume and
+  range per instrument, and each instrument's volume by hour of the day.
+- **Outliers.** Orders whose cost against interval VWAP, which takes out the market's own
+  move, is more than 3.5 robust standard deviations from their instrument's median, or
+  that took over 20% of the market's volume.
+- **Breakdowns** by order type, instrument, broker, trader and size, weighted by notional.
+
+On the stored data, 530 of 576 orders filled. Market orders traded about where the market
+did: 2.0 bps better than interval VWAP, beating it 47% of the time, at a median range
+position of 0.51, as expected from fills drawn evenly through each bar. Limit orders
+filled 59% of their quantity but at 58.7 bps better than arrival and 30.0 bps better than
+interval VWAP. Counting the move on what they missed, their shortfall was +5.3 bps against
+−5.2 bps for market orders: the familiar trade-off between price and completion. The
+three brokers differ only by noise, since the simulation gives them no skill. The desk's
+orders were small: the median took 0.2% of the market's volume, the largest 8.7% (USO).
+13 orders are flagged as outliers.
+
+**How it was checked**
+
+- Hand-made bars and orders test each benchmark, the cost sign for both sides, which bars
+  an order worked in, average daily volume using only earlier sessions, the weighting of
+  group results, and the outlier score on either side of its threshold.
+- On a simulated desk, interval and day VWAP are recomputed directly from the stored
+  hourly bars, and dollar costs from the individual fills. A fully filled order's
+  shortfall equals its cost against arrival, and an unfilled one's equals the move to the
+  close.
+- Every average price lies inside the range of the bars it is judged against, and no limit
+  order costs anything against arrival, since its limit sits at or below the arrival
+  price for a buy. On the stored data the worst limit order is 2.2 bps better than
+  arrival.
+- Breaking the code on purpose in 22 places made the tests fail in all 22, after adding
+  tests for eight that first got through.
+
 ## Automation
 
 Two GitHub Actions workflows, in `.github/workflows/`.
@@ -298,9 +351,9 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 - **Tests** (`ci.yml`). On every push and pull request: locked install, `ruff`, and the
   full test suite on Python 3.11, 3.12 and 3.13. Tests use no network.
 - **Data refresh** (`refresh.yml`). Weekdays at 22:30 UTC, on demand, and when the
-  pipeline's code changes. It runs `refresh`, `check` and `export`, then `simulate` and
-  `reconcile` on the new prices. It writes the results to the run summary, and keeps both
-  workbooks and the logs as a run artifact for 30 days. A failed
+  pipeline's code changes. It runs `refresh`, `check` and `export`, then `simulate`,
+  `reconcile` and `execution` on the new prices. It writes the results to the run summary,
+  and keeps the three workbooks and the logs as a run artifact for 30 days. A failed
   download or a control error fails the run, and GitHub's default notifications email
   the failure. The database is carried between runs in the Actions cache, so revisions
   are tracked run to run.
@@ -327,6 +380,8 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 - The counterparty files are generated in a clean, fixed layout. Real files differ by
   counterparty and need parsing and normalizing first. Only trades and settlements are
   reconciled, not positions or cash balances.
+- Execution benchmarks use hourly bars, so an order that worked for minutes is compared
+  with whole hours. Simulated fills have no market impact, so costs do not grow with size.
 - A record with no reference and a wrong field matches no trade, so it shows as one trade
   missing and one unknown, not as a field break. Confirmations the simulation never sends
   are never chased, so they stay open to the end of the run.
@@ -352,6 +407,8 @@ src/commodity_platform/
   trading/                     simulated desk: contracts, lifecycle ledger, simulator,
                                counterparty files, blotter views
   recon/                       reconciliation engine, daily run, engine check, report
+  execution/                   execution quality: costs, liquidity, outliers, report
+  workbook.py                  formatted Excel output for the operations reports
   cli.py                       cplat command
 tests/
 .github/workflows/             tests and scheduled data refresh

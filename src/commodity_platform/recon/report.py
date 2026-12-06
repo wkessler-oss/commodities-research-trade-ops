@@ -8,8 +8,8 @@ from typing import BinaryIO
 
 import numpy as np
 import pandas as pd
-from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
+
+from .. import workbook
 
 # Age in recon days (US settlement days, plus any other day the desk traded).
 AGING = [(0, 1, "0-1 days"), (2, 3, "2-3 days"), (4, 5, "4-5 days"), (6, 10, "6-10 days"),
@@ -218,60 +218,18 @@ def _format_for(column: str) -> str | None:
     return None
 
 
-HEADER = PatternFill("solid", fgColor="E2E8F0")
-STALE = PatternFill("solid", fgColor="FDE2E1")
+def _stale(frame: pd.DataFrame) -> np.ndarray | None:
+    """Open items older than STALE_AFTER recon days."""
+    if "age_days" not in frame.columns:
+        return None
+    is_open = frame.status.eq("OPEN") if "status" in frame.columns else True
+    return (is_open & (frame.age_days > STALE_AFTER)).to_numpy()
 
 
 def to_excel(sheets: dict[str, pd.DataFrame], notes_frame: pd.DataFrame,
              path: Path | BinaryIO) -> Path | BinaryIO:
     """Write the workbook to a file, or to a buffer (for a download)."""
-    if isinstance(path, Path):
-        path.parent.mkdir(parents=True, exist_ok=True)
-    with pd.ExcelWriter(path, engine="openpyxl") as writer:
-        notes_frame.rename(columns=str.title).to_excel(writer, sheet_name="Notes", index=False)
-        sheet = writer.sheets["Notes"]
-        sheet.column_dimensions["A"].width = 34
-        sheet.column_dimensions["B"].width = 110
-        for row in sheet.iter_rows(min_row=2):
-            row[1].alignment = Alignment(wrap_text=True, vertical="top")
-            row[0].alignment = Alignment(vertical="top")
-        sheet["A2"].font = sheet["B2"].font = Font(bold=True, color="B42318")
-        _header(sheet)
-        for name, frame in sheets.items():
-            out = frame.rename(columns=lambda c: LABELS.get(c, c))
-            out.to_excel(writer, sheet_name=name, index=False)
-            _format(writer.sheets[name], frame)
-    return path
-
-
-def _header(sheet) -> None:
-    for cell in sheet[1]:
-        cell.font, cell.fill = Font(bold=True), HEADER
-        cell.alignment = Alignment(wrap_text=True, vertical="top")
-    sheet.freeze_panes = "A2"
-
-
-def _format(sheet, frame: pd.DataFrame) -> None:
-    _header(sheet)
-    if len(frame):
-        sheet.auto_filter.ref = sheet.dimensions
-    for i, column in enumerate(frame.columns, start=1):
-        letter = get_column_letter(i)
-        # Room for the longest value, and for the header on at most two lines.
-        label = len(LABELS.get(column, column))
-        values = frame[column].astype(str).str.len().head(500).tolist()
-        longest = max([label if label <= 16 else (label + 1) // 2, *values])
-        sheet.column_dimensions[letter].width = max(9, min(40, round(longest * 1.1) + 2))
-        number_format = _format_for(column)
-        if number_format:
-            for cell in sheet[letter][1:]:
-                cell.number_format = number_format
-    if "age_days" in frame.columns:  # highlight stale open items
-        is_open = frame.status.eq("OPEN") if "status" in frame.columns else True
-        stale = (is_open & (frame.age_days > STALE_AFTER)).to_numpy()
-        for row_number in np.flatnonzero(stale) + 2:
-            for cell in sheet[int(row_number)]:
-                cell.fill = STALE
+    return workbook.write(sheets, notes_frame, path, LABELS, _format_for, shade=_stale)
 
 
 def for_terminal(frame: pd.DataFrame) -> str:

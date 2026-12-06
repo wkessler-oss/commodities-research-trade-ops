@@ -74,6 +74,8 @@ class Bar:
     open: float
     high: float
     low: float
+    close: float = float("nan")
+    volume: float = float("nan")
 
 
 def stamp(ts: pd.Timestamp) -> str:
@@ -100,7 +102,8 @@ def session_bars(hourly: pd.DataFrame, inst: Instrument) -> dict[pd.Timestamp, l
         end = min(start + pd.Timedelta(hours=1), close_utc)
         if not pd.isna(nxt):
             end = min(end, pd.Timestamp(nxt))
-        out.setdefault(day, []).append(Bar(start, end, row.open, row.high, row.low))
+        out.setdefault(day, []).append(Bar(start, end, row.open, row.high, row.low,
+                                           row.close, row.volume))
     return out
 
 
