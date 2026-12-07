@@ -19,7 +19,8 @@ simulated in the database, the command output and this README.
 | Reconciliation and exception engine, Excel report (simulated) | Done |
 | Dashboard Trades and Breaks tabs (simulated) | Done |
 | Execution quality (simulated orders, real prices) | Done |
-| Risk and pre-trade limit checks | Next |
+| Risk: positions, VaR, pre-trade and end-of-day limits (simulated) | Done |
+| Dashboard views for execution and risk | Next |
 | Equity-linked energy model and options view | Planned |
 | Signal backtesting, third commodity | Planned |
 
@@ -40,6 +41,7 @@ uv run cplat simulate       # rebuild the simulated trading desk (--seed N)
 uv run cplat blotter        # lifecycle status, orders and latest simulated trades
 uv run cplat reconcile      # reconcile them to broker and custodian files; Excel report
 uv run cplat execution      # execution quality against real market data; Excel report
+uv run cplat risk           # positions, P&L, VaR and every limit alert; Excel report
 uv run pytest
 ```
 
@@ -202,7 +204,8 @@ operations events are synthetic. **Every price is real.**
   price referred to that day, such as CLF27, from the exchange expiry rules. No trades
   are simulated from two sessions before an expiry until the price series has switched
   contracts, so contract and price always agree.
-- **Lifecycle.** Orders go NEW → PARTIALLY_FILLED → FILLED or CANCELLED. Each filled
+- **Lifecycle.** Orders go NEW → PARTIALLY_FILLED → FILLED or CANCELLED, or are
+  REJECTED at entry by a hard pre-trade check (see Risk). Each filled
   order is allocated to one to three accounts at its average price. Each allocation goes
   ALLOCATED → CONFIRMED → SETTLED (ETFs, delivery versus payment) or CLEARED (futures,
   at the clearing house). ETFs settle T+1 on US settlement days, which skip Columbus Day
@@ -344,6 +347,62 @@ orders were small: the median took 0.2% of the market's volume, the largest 8.7%
 - Breaking the code on purpose in 22 places made the tests fail in all 22, after adding
   tests for eight that first got through.
 
+## Risk and limits (simulated)
+
+`risk/`, run by `cplat risk`, which prints the results and writes `data/risk_<date>.xlsx`.
+Limits are in `config/limits.toml`. Every check that fires is one row in `risk_alerts`:
+when, which check, what it applies to, the value, the limit, its use, the action
+(REJECT, WARN or BREACH), and a sentence saying why.
+
+- **Pre-trade, hard.** Order size per instrument, order value, and a 5% collar on limit
+  prices against the last price. These need only the order, so the simulator runs them at
+  entry and an order that fails is rejected and never sent. The limits sit above anything
+  the desk normally trades. To exercise them, the simulation enters a few orders wrong on
+  purpose, on a separate random stream so the rest of the desk is unchanged: a size with
+  extra digits, or a limit price with a slipped decimal point.
+- **Pre-trade, soft.** An order over 0.5% of 20-day average daily volume, and the desk's
+  net position in the instrument after the order, against its limit. They warn and never
+  block. Orders are replayed in arrival order using only the fills before each one.
+- **Positions and P&L.** Each account's signed allocations per ETF or futures contract,
+  marked at each day's close. Futures are held to their last trading day and closed at its
+  close. Daily P&L is yesterday's position times the change in mark, plus today's trades
+  from their price to the close.
+- **Value at risk.** Historical simulation: today's exposure per instrument under each of
+  the last 250 daily returns of real prices. VaR is the 1% loss, expected shortfall the
+  average loss beyond the worst 2.5%. A backtest compares each day's VaR with the next
+  day's P&L on positions held overnight, with Kupiec's test of the exception count.
+- **End of day.** VaR, gross exposure, daily loss, net position per instrument, and the
+  largest instrument's share of gross exposure. A warning from 80% of a limit, a breach
+  beyond it.
+
+On the stored data the simulator rejected five orders at entry, all of them the
+deliberately bad ones: three oversized (one of them, 896 CL contracts, also over the $10m
+value limit) and two with a slipped decimal. The replay of the same checks agrees order by
+order. Soft checks logged 10 orders over 0.5% of ADV and 23 that took a desk position past
+80% of its limit. At the close of 1 December the desk was $42.0m gross and $40.1m net
+short, with a 1-day 99% VaR of $2.10m, 84% of its limit, and cumulative P&L of $5.56m. VaR
+breached its limit on 16 days and gross exposure on 7. No day's loss on held positions
+exceeded the previous day's VaR, against 1.3 expected; Kupiec's p-value of 0.11 does not
+reject the model.
+
+**How it was checked**
+
+- The daily P&L adds up exactly to the total worked out trade by trade, from each trade's
+  price to its last mark ($5,557,025.33 on the stored data).
+- Every injected bad order is rejected by the check it was built to fail, and nothing else
+  is rejected. Running the simulation with and without bad orders gives identical trades.
+  In the test data, where natural gas is priced near $50, ordinary NG orders exceed the
+  value limit and are rejected and never filled, as they should be.
+- Each pre-trade position warning is recomputed from the fills before the order arrived.
+  Each end-of-day warning and breach is checked against the daily numbers, and no alert
+  appears where none is due.
+- VaR and expected shortfall are tested on a known distribution, the scenario P&L on
+  hand-made returns, and Kupiec's test against expected counts.
+- Breaking the code on purpose in 26 places made the tests fail in all 26, after adding
+  tests for eight that first got through.
+- A change to a simulated table's definition rebuilds the simulated tables on the next
+  run, as happened here when orders gained the REJECTED state; real data is untouched.
+
 ## Automation
 
 Two GitHub Actions workflows, in `.github/workflows/`.
@@ -352,8 +411,8 @@ Two GitHub Actions workflows, in `.github/workflows/`.
   full test suite on Python 3.11, 3.12 and 3.13. Tests use no network.
 - **Data refresh** (`refresh.yml`). Weekdays at 22:30 UTC, on demand, and when the
   pipeline's code changes. It runs `refresh`, `check` and `export`, then `simulate`,
-  `reconcile` and `execution` on the new prices. It writes the results to the run summary,
-  and keeps the three workbooks and the logs as a run artifact for 30 days. A failed
+  `reconcile`, `execution` and `risk` on the new prices. It writes the results to the run
+  summary, and keeps the four workbooks and the logs as a run artifact for 30 days. A failed
   download or a control error fails the run, and GitHub's default notifications email
   the failure. The database is carried between runs in the Actions cache, so revisions
   are tracked run to run.
@@ -380,6 +439,9 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 - The counterparty files are generated in a clean, fixed layout. Real files differ by
   counterparty and need parsing and normalizing first. Only trades and settlements are
   reconciled, not positions or cash balances.
+- Risk marks ETFs at their closing price, so a dividend shows as a loss, and positions
+  carry no financing cost. Pre-trade position limits warn but do not block, so the
+  simulated order flow does not depend on them.
 - Execution benchmarks use hourly bars, so an order that worked for minutes is compared
   with whole hours. Simulated fills have no market impact, so costs do not grow with size.
 - A record with no reference and a wrong field matches no trade, so it shows as one trade
@@ -393,6 +455,7 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 
 ```
 config/catalog.toml            instruments and series
+config/limits.toml             risk limits
 src/commodity_platform/
   ingestion/                   download and parse each source
   schema.sql, db.py            storage and revision tracking
@@ -408,6 +471,7 @@ src/commodity_platform/
                                counterparty files, blotter views
   recon/                       reconciliation engine, daily run, engine check, report
   execution/                   execution quality: costs, liquidity, outliers, report
+  risk/                        limits, pre-trade checks, positions and P&L, VaR, alerts
   workbook.py                  formatted Excel output for the operations reports
   cli.py                       cplat command
 tests/

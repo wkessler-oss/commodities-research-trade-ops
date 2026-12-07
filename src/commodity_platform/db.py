@@ -67,8 +67,34 @@ def connect(path: Path | str) -> sqlite3.Connection:
     return conn
 
 
+SIMULATED_MARK = "CHECK (simulated = 1)"
+
+
+def drop_stale_simulated(conn: sqlite3.Connection, schema: str) -> bool:
+    """Drop every simulated table if any one's stored definition differs from the schema.
+
+    Simulated tables hold nothing that `cplat simulate` cannot rebuild, so a schema change
+    to them is applied by dropping and recreating them. Real data is never touched.
+    """
+    stored = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'"))
+    simulated = [n for n, sql in stored.items() if SIMULATED_MARK in (sql or "")]
+    expected = " ".join(schema.replace("IF NOT EXISTS ", "").split())
+    stale = [n for n in simulated if " ".join(stored[n].split()) not in expected]
+    if not stale:
+        return False
+    conn.execute("PRAGMA foreign_keys = OFF")
+    with conn:
+        for name in simulated:
+            conn.execute(f"DROP TABLE {name}")
+    conn.execute("PRAGMA foreign_keys = ON")
+    return True
+
+
 def init(conn: sqlite3.Connection, catalog: Catalog) -> None:
-    conn.executescript(SCHEMA.read_text())
+    schema = SCHEMA.read_text()
+    conn.executescript(schema)
+    if drop_stale_simulated(conn, schema):
+        conn.executescript(schema)
     with conn:
         conn.executemany(
             """INSERT INTO instruments VALUES (?,?,?,?,?,?,?,?)

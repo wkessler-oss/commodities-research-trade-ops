@@ -257,10 +257,12 @@ def trades(desk: dk.Desk | None, catalog) -> None:
                "the end of the latest stored price bar; nothing later is recorded.")
     h = dk.headline(desk)
     cols = st.columns(5)
-    cols[0].metric("Orders", f"{h['orders']:,}")
+    cols[0].metric("Orders", f"{h['orders']:,}",
+                   help=f"Including {h['rejected']} rejected at entry by a hard pre-trade "
+                        "check, which were never sent.")
     cols[1].metric("Fill rate", f"{h['fill_rate']:.1%}",
-                   help="Quantity filled over quantity ordered. Limit orders the market did "
-                        "not reach are cancelled at the close.")
+                   help="Quantity filled over quantity ordered, for orders that were sent. "
+                        "Limit orders the market did not reach are cancelled at the close.")
     cols[2].metric("Traded value", f"${h['notional'] / 1e6:,.0f}m",
                    help="Gross notional of all allocations, in US dollars.")
     cols[3].metric("Awaiting confirmation", h["awaiting_confirmation"],
@@ -281,7 +283,8 @@ def trades(desk: dk.Desk | None, catalog) -> None:
     with right:
         st.subheader("Lifecycle")
         table(dk.lifecycle_table(desk.status))
-        st.caption("Orders: NEW → PARTIALLY_FILLED → FILLED or CANCELLED. Allocations: "
+        st.caption("Orders: NEW → PARTIALLY_FILLED → FILLED or CANCELLED, or REJECTED at "
+                   "entry by a hard pre-trade check. Allocations: "
                    "ALLOCATED → CONFIRMED → SETTLED (ETFs, delivery versus payment), via "
                    "FAILED if late, or CLEARED (futures).")
 

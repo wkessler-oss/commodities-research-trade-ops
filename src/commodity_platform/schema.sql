@@ -133,7 +133,8 @@ CREATE TABLE IF NOT EXISTS orders (
     trade_date TEXT NOT NULL,
     arrival_utc TEXT NOT NULL,
     arrival_price REAL NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('NEW', 'PARTIALLY_FILLED', 'FILLED', 'CANCELLED')),
+    status TEXT NOT NULL CHECK (status IN ('NEW', 'PARTIALLY_FILLED', 'FILLED', 'CANCELLED',
+                                         'REJECTED')),
     simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1),
     CHECK ((order_type = 'LIMIT') = (limit_price IS NOT NULL))
 );
@@ -282,4 +283,67 @@ CREATE TABLE IF NOT EXISTS recon_daily (
     resolved INTEGER NOT NULL,
     simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1),
     PRIMARY KEY (recon_date, source)
+);
+
+-- Orders the simulation made wrong on purpose, to test the pre-trade checks (simulated).
+CREATE TABLE IF NOT EXISTS order_injections (
+    order_id TEXT PRIMARY KEY REFERENCES orders (order_id),
+    error TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1)
+);
+
+-- Risk results for the simulated desk.
+CREATE TABLE IF NOT EXISTS risk_runs (
+    risk_run_id INTEGER PRIMARY KEY,
+    sim_run_id INTEGER NOT NULL REFERENCES sim_runs (run_id),
+    created_at TEXT NOT NULL,
+    limits TEXT NOT NULL,
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1)
+);
+
+-- Every limit alert: pre-trade at order entry, and end of day.
+CREATE TABLE IF NOT EXISTS risk_alerts (
+    alert_id INTEGER PRIMARY KEY,
+    risk_run_id INTEGER NOT NULL REFERENCES risk_runs (risk_run_id),
+    stage TEXT NOT NULL CHECK (stage IN ('PRE_TRADE', 'END_OF_DAY')),
+    at_utc TEXT NOT NULL,
+    date TEXT NOT NULL,
+    check_name TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    entity TEXT NOT NULL,
+    value REAL NOT NULL,
+    limit_value REAL NOT NULL,
+    utilization REAL NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('REJECT', 'WARN', 'BREACH')),
+    detail TEXT NOT NULL,
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1)
+);
+CREATE INDEX IF NOT EXISTS ix_risk_alerts_date ON risk_alerts (date);
+
+CREATE TABLE IF NOT EXISTS risk_daily (
+    risk_run_id INTEGER NOT NULL REFERENCES risk_runs (risk_run_id),
+    date TEXT PRIMARY KEY,
+    net_value REAL NOT NULL,
+    gross_value REAL NOT NULL,
+    pnl REAL NOT NULL,
+    held_pnl REAL NOT NULL,
+    cum_pnl REAL NOT NULL,
+    drawdown REAL NOT NULL,
+    var_99 REAL NOT NULL,
+    es_975 REAL NOT NULL,
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1)
+);
+
+CREATE TABLE IF NOT EXISTS risk_positions (
+    risk_run_id INTEGER NOT NULL REFERENCES risk_runs (risk_run_id),
+    date TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    key TEXT NOT NULL,                   -- futures contract, or ETF symbol
+    symbol TEXT NOT NULL,
+    quantity REAL NOT NULL,
+    mark REAL NOT NULL,
+    market_value REAL NOT NULL,
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1),
+    PRIMARY KEY (date, account_id, key)
 );

@@ -59,6 +59,19 @@ def events(conn: sqlite3.Connection, entity_id: str | None = None) -> pd.DataFra
     return pd.read_sql(sql + " ORDER BY event_id", conn, params=params)
 
 
+def by_instrument(orders: pd.DataFrame) -> pd.DataFrame:
+    """Orders per instrument. Fill rate is by quantity, over the orders that were sent: a
+    rejected order never reached a broker."""
+    sent = orders[orders.status != "REJECTED"]
+    fill = (sent.groupby("symbol").filled.sum() / sent.groupby("symbol").quantity.sum())
+    return orders.groupby("symbol").agg(
+        orders=("order_id", "size"),
+        limit_orders=("order_type", lambda t: int((t == "LIMIT").sum())),
+        cancelled=("status", lambda s: int((s == "CANCELLED").sum())),
+        rejected=("status", lambda s: int((s == "REJECTED").sum())),
+    ).assign(fill_rate=fill).reset_index()
+
+
 def status_summary(conn: sqlite3.Connection) -> pd.DataFrame:
     """How many orders and allocations are in each state."""
     return pd.read_sql(

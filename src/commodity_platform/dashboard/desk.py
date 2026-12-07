@@ -66,9 +66,11 @@ def load(conn: sqlite3.Connection) -> Desk | None:
 
 def headline(desk: Desk) -> dict[str, float]:
     t, o = desk.trades, desk.orders
+    sent = o[o.status != "REJECTED"]     # a rejected order never reached a broker
     return {
         "orders": len(o),
-        "fill_rate": o.filled.sum() / o.quantity.sum() if len(o) else float("nan"),
+        "rejected": int((o.status == "REJECTED").sum()),
+        "fill_rate": sent.filled.sum() / sent.quantity.sum() if len(sent) else float("nan"),
         "notional": t.notional.sum(),
         "awaiting_confirmation": int(t.status.isin(AWAITING).sum()),
         "failed_open": int((t.status == "FAILED").sum()),
@@ -86,20 +88,15 @@ def weekly_notional(trades: pd.DataFrame, symbols: list[str]) -> pd.DataFrame:
 
 def lifecycle_table(status: pd.DataFrame) -> pd.DataFrame:
     """Orders and allocations by state, in lifecycle order."""
-    order = ["NEW", "PARTIALLY_FILLED", "FILLED", "CANCELLED", "ALLOCATED", "CONFIRMED",
-             "FAILED", "SETTLED", "CLEARED"]
+    order = ["NEW", "PARTIALLY_FILLED", "FILLED", "CANCELLED", "REJECTED", "ALLOCATED",
+             "CONFIRMED", "FAILED", "SETTLED", "CLEARED"]
     out = status.assign(rank=status.status.map({s: i for i, s in enumerate(order)}))
     return (out.sort_values(["entity", "rank"], ascending=[False, True])
                .drop(columns="rank").reset_index(drop=True))
 
 
 def by_instrument(orders: pd.DataFrame) -> pd.DataFrame:
-    return orders.groupby("symbol").agg(
-        orders=("order_id", "size"),
-        limit_orders=("order_type", lambda t: int((t == "LIMIT").sum())),
-        cancelled=("status", lambda s: int((s == "CANCELLED").sum())),
-        fill_rate=("fill_rate", "mean"),
-    ).reset_index()
+    return blotter.by_instrument(orders)
 
 
 def filter_trades(trades: pd.DataFrame, symbols: list[str], statuses: list[str],

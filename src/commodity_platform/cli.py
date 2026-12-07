@@ -17,6 +17,9 @@ from .ingestion.runner import refresh
 from .recon import check as recon_check
 from .recon import report as recon_report
 from .recon import run as recon_run
+from .risk import report as risk_report
+from .risk import run as risk_run
+from .risk.limits import load as load_limits
 from .trading import blotter, simulate
 
 
@@ -123,11 +126,7 @@ def cmd_blotter(conn, catalog, args) -> int:
           f"{info['last_date']}, clock {info['clock_utc']}")
     _print("Lifecycle status", blotter.status_summary(conn))
     orders = blotter.orders(conn)
-    by_symbol = orders.groupby("symbol").agg(
-        orders=("order_id", "size"), limit_orders=("order_type", lambda t: (t == "LIMIT").sum()),
-        cancelled=("status", lambda s: (s == "CANCELLED").sum()),
-        fill_rate=("fill_rate", "mean"))
-    _print("Orders by instrument", by_symbol)
+    _print("Orders by instrument", blotter.by_instrument(orders).set_index("symbol"))
     columns = ["trade_date", "settle_date", "account_id", "symbol", "contract", "side",
                "quantity", "price", "notional", "status"]
     trades = blotter.trades(conn).set_index("alloc_id")
@@ -195,6 +194,39 @@ def cmd_execution(conn, catalog, args) -> int:
     return 0
 
 
+def cmd_risk(conn, catalog, args) -> int:
+    """Positions, P&L, VaR and every limit alert for the simulated desk."""
+    info = blotter.run_info(conn)
+    if info is None:
+        print("No simulated trades yet. Run `cplat simulate`.")
+        return 1
+    limits = load_limits()
+    result = risk_run.run(conn, catalog, limits)
+    sheets = risk_report.tables(risk_run.stored(conn), limits)
+    last = result.daily.iloc[-1]
+    print(SIMULATED)
+    print(f"Risk at the close of {result.daily.index[-1].date()}: gross "
+          f"${last.gross_value:,.0f}, net ${last.net_value:,.0f}, 1-day 99% VaR "
+          f"${last.var_99:,.0f} ({last.var_99 / limits.var_99:.0%} of limit), cumulative "
+          f"P&L ${last.cum_pnl:,.0f}")
+    print(f"\nExposure\n{risk_report.for_terminal(sheets['Exposure'])}")
+    print(f"\nAlerts by check\n{risk_report.for_terminal(sheets['Alerts by check'])}")
+    rejected = sheets["Rejected orders"][["at_utc", "check_name", "entity", "detail"]]
+    body = risk_report.for_terminal(rejected) if len(rejected) else "(none)"
+    print(f"\nRejected at entry\n{body}")
+    test = sheets["VaR backtest"].iloc[0]
+    print(f"\nVaR backtest: loss exceeded VaR on {test.exceptions:.0f} of {test.days:.0f} "
+          f"days (expected {test.expected:.1f}), Kupiec p = {test.kupiec_p:.2f}")
+    if result.replay_mismatches:
+        print(f"Replay disagrees with the simulator on {result.replay_mismatches}",
+              file=sys.stderr)
+        return 1
+    path = args.out or ROOT / "data" / f"risk_{info['last_date']}.xlsx"
+    risk_report.to_excel(sheets, risk_report.notes(info, db.utcnow()), path)
+    print(f"wrote {path}")
+    return 0
+
+
 def cmd_dashboard(conn, catalog, args) -> int:
     """Start the Streamlit dashboard on the same store. Stops with Ctrl+C."""
     app = Path(__file__).with_name("dashboard") / "app.py"
@@ -211,7 +243,7 @@ COMMANDS = {
     "refresh": cmd_refresh, "check": cmd_check, "status": cmd_status,
     "fundamentals": cmd_fundamentals, "prices": cmd_prices, "export": cmd_export,
     "dashboard": cmd_dashboard, "simulate": cmd_simulate, "blotter": cmd_blotter,
-    "reconcile": cmd_reconcile, "execution": cmd_execution,
+    "reconcile": cmd_reconcile, "execution": cmd_execution, "risk": cmd_risk,
 }
 
 
@@ -220,7 +252,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=COMMANDS)
     parser.add_argument("--as-of", type=date.fromisoformat, metavar="YYYY-MM-DD",
                         help="use only data published by this date (analytics commands)")
-    parser.add_argument("--out", type=Path, help="export, reconcile, execution: workbook path")
+    parser.add_argument("--out", type=Path,
+                        help="export, reconcile, execution, risk: workbook path")
     parser.add_argument("--port", type=int, help="dashboard: port to serve on")
     parser.add_argument("--seed", type=int, help="simulate: random seed (default 7)")
     args = parser.parse_args(argv)

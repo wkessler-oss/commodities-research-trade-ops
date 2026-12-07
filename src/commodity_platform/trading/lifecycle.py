@@ -1,6 +1,7 @@
 """Trade lifecycle: the allowed states, and a ledger that enforces them.
 
 Order:       NEW -> PARTIALLY_FILLED -> FILLED, or -> CANCELLED (unfilled rest, done for day)
+             REJECTED                     (failed a hard pre-trade check; never sent)
 Allocation:  ALLOCATED -> CONFIRMED -> SETTLED                    (ETFs, delivery vs payment)
                                     -> FAILED -> SETTLED          (late settlement)
                                     -> CLEARED                    (futures, at the clearing house)
@@ -16,11 +17,12 @@ import sqlite3
 from dataclasses import dataclass
 
 ORDER_MOVES = {
-    None: {"NEW"},
+    None: {"NEW", "REJECTED"},
     "NEW": {"PARTIALLY_FILLED", "FILLED", "CANCELLED"},
     "PARTIALLY_FILLED": {"PARTIALLY_FILLED", "FILLED", "CANCELLED"},
     "FILLED": set(),
     "CANCELLED": set(),
+    "REJECTED": set(),
 }
 ALLOCATION_MOVES = {
     None: {"ALLOCATED"},
@@ -100,19 +102,27 @@ class Ledger:
             "INSERT INTO lifecycle_events (entity, entity_id, state, at_utc, detail) "
             "VALUES (?,?,?,?,?)", (entity, entity_id, state, at, detail))
 
-    def new_order(self, o: Order) -> None:
+    def _insert(self, o: Order, status: str) -> None:
         if (o.order_type == "LIMIT") != (o.limit_price is not None):
             raise LifecycleError(f"order {o.order_id}: limit price must match order type")
         self.conn.execute(
             "INSERT INTO orders (order_id, run_id, symbol, contract, side, quantity, "
             "order_type, limit_price, trader, broker, trade_date, arrival_utc, "
-            "arrival_price, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'NEW')",
+            "arrival_price, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (o.order_id, o.run_id, o.symbol, o.contract, o.side, o.quantity, o.order_type,
              o.limit_price, o.trader, o.broker, o.trade_date, o.arrival_utc,
-             o.arrival_price))
+             o.arrival_price, status))
+
+    def new_order(self, o: Order) -> None:
+        self._insert(o, "NEW")
         self.order_qty[o.order_id] = o.quantity
         self.filled[o.order_id] = self.notional[o.order_id] = 0.0
         self._move("order", o.order_id, "NEW", o.arrival_utc)
+
+    def reject(self, o: Order, reason: str) -> None:
+        """An order that failed a hard pre-trade check: recorded, never sent."""
+        self._insert(o, "REJECTED")
+        self._move("order", o.order_id, "REJECTED", o.arrival_utc, reason)
 
     def fill(self, order_id: str, exec_id: str, at: str, quantity: float,
              price: float) -> None:

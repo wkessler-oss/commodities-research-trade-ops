@@ -129,9 +129,11 @@ def test_orders_still_working_are_left_out(desk_db, catalog):
     orders = blotter.orders(desk_db)
     working = orders[orders.status.isin(["NEW", "PARTIALLY_FILLED"])]
     assert len(working)
+    rejected = orders[orders.status == "REJECTED"]
     costs = tca.order_costs(desk_db, catalog)
     assert not costs.order_id.isin(working.order_id).any()
-    assert len(costs) == len(orders) - len(working)
+    assert not costs.order_id.isin(rejected.order_id).any()   # never sent
+    assert len(costs) == len(orders) - len(working) - len(rejected)
 
 
 def test_fills_sit_inside_the_bars_they_are_judged_against(costs):

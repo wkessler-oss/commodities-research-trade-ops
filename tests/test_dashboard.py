@@ -153,9 +153,11 @@ def test_desk_is_none_until_simulated(ro):
 def test_desk_headline_and_weekly_value(desk):
     h = dk.headline(desk)
     assert h["orders"] == len(desk.orders)
-    # Fill rate by quantity, not by order: cancelled remainders count.
-    assert h["fill_rate"] == pytest.approx(desk.orders.filled.sum() / desk.orders.quantity.sum())
-    assert h["fill_rate"] < (desk.orders.filled > 0).mean()
+    # Fill rate by quantity, not by order, over orders sent: a rejected order never was.
+    sent = desk.orders[desk.orders.status != "REJECTED"]
+    assert h["rejected"] == len(desk.orders) - len(sent)
+    assert h["fill_rate"] == pytest.approx(sent.filled.sum() / sent.quantity.sum())
+    assert h["fill_rate"] < (sent.filled > 0).mean()
     assert h["notional"] == pytest.approx(desk.trades.notional.sum())
     assert h["awaiting_confirmation"] == (desk.trades.status == "ALLOCATED").sum() > 0
     weekly = dk.weekly_notional(desk.trades, ["CL", "BZ", "NG", "USO", "UNG", "XLE"])

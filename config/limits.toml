@@ -1,0 +1,51 @@
+# Risk limits for the simulated desk.
+#
+# Order limits are checked when an order arrives. Hard limits reject it before it is
+# sent; soft limits log a warning and let it through. Desk limits are checked at the end
+# of each day. Every check that fires is logged in risk_alerts.
+#
+# Sizes are set above anything the desk normally trades, so only the simulation's
+# deliberately bad orders fail a hard check. Position and desk limits are set near the
+# desk's actual peaks, so the alert log has something to show.
+
+warn_at = 0.8                  # share of a limit at which a warning is logged
+
+[order]
+max_notional_usd = 10_000_000  # hard: value of one order at its reference price
+price_collar = 0.05            # hard: a limit price more than 5% from the last price
+adv_warn = 0.005               # soft: an order over 0.5% of 20-day average daily volume
+
+[desk]
+var_99_usd = 2_500_000         # 1-day 99% historical VaR
+gross_usd = 75_000_000         # sum of absolute market values
+daily_loss_usd = 1_250_000     # one day's P&L below minus this
+concentration = 0.6            # largest instrument's share of gross exposure
+concentration_min_gross_usd = 10_000_000   # ignored on a desk smaller than this
+
+# Per instrument, in contracts or shares.
+#   max_order:    hard, quantity of one order
+#   net_position: soft at order entry (the desk net after the order fills); checked at
+#                 the end of each day
+[instrument.CL]
+max_order = 100
+net_position = 200
+
+[instrument.BZ]
+max_order = 100
+net_position = 150
+
+[instrument.NG]
+max_order = 100
+net_position = 250
+
+[instrument.USO]
+max_order = 75_000
+net_position = 300_000
+
+[instrument.UNG]
+max_order = 75_000
+net_position = 400_000
+
+[instrument.XLE]
+max_order = 75_000
+net_position = 300_000

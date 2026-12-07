@@ -68,7 +68,7 @@ def _format(sheet, frame: pd.DataFrame, labels: dict[str, str],
         label = len(labels.get(column, str(column)))
         shown = frame[column].head(500).map(
             lambda v: f"{v:,.2f}" if isinstance(v, float) else str(v))
-        values = shown.str.len().tolist()
+        values = [len(text) for text in shown]
         longest = max([label if label <= 16 else (label + 1) // 2, *values])
         sheet.column_dimensions[letter].width = max(9, min(40, round(longest * 1.1) + 2))
         fmt = number_format(str(column))

@@ -1,7 +1,8 @@
 name: Data refresh
 
 # Downloads all data, runs the quality controls and builds the research workbook, then
-# rebuilds the simulated desk on the new prices, reconciles it and measures its execution.
+# rebuilds the simulated desk on the new prices, reconciles it, measures its execution and
+# runs its risk checks.
 # The job fails if a download fails or a control finds an error; GitHub's default
 # notifications email the failure. The database is carried between runs in the Actions cache, so
 # revisions are tracked from one run to the next.
@@ -22,6 +23,8 @@ on:
       - "src/commodity_platform/trading/**"
       - "src/commodity_platform/recon/**"
       - "src/commodity_platform/execution/**"
+      - "src/commodity_platform/risk/**"
+      - "config/limits.toml"
       - "src/commodity_platform/workbook.py"
 
 permissions:
@@ -81,13 +84,14 @@ jobs:
         run: uv run cplat export --out research.xlsx
 
       # Simulated trades, priced from the data just downloaded.
-      - name: Simulated desk, reconciliation and execution quality
+      - name: Simulated desk, reconciliation, execution quality and risk
         id: recon
         if: ${{ !cancelled() && steps.refresh.outcome != 'skipped' }}
         run: |
           uv run cplat simulate 2>&1 | tee recon.log
           uv run cplat reconcile --out recon.xlsx 2>&1 | tee -a recon.log
           uv run cplat execution --out execution.xlsx 2>&1 | tee -a recon.log
+          uv run cplat risk --out risk.xlsx 2>&1 | tee -a recon.log
 
       - name: Summary
         if: ${{ !cancelled() && steps.refresh.outcome != 'skipped' }}
@@ -100,7 +104,7 @@ jobs:
             echo '```'
             cat check.log 2>/dev/null || echo "(not run)"
             echo '```'
-            echo '### Reconciliation and execution quality (simulated trades)'
+            echo '### Simulated desk: reconciliation, execution quality and risk'
             echo '```'
             cat recon.log 2>/dev/null || echo "(not run)"
             echo '```'
@@ -121,6 +125,7 @@ jobs:
             research.xlsx
             recon.xlsx
             execution.xlsx
+            risk.xlsx
             refresh.log
             check.log
             recon.log

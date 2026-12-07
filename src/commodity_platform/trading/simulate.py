@@ -24,6 +24,9 @@ import pandas as pd
 
 from .. import db, queries
 from ..config import Catalog, Instrument
+from ..risk import pretrade
+from ..risk.limits import Limits
+from ..risk.limits import load as load_limits
 from . import contracts, statements
 from .lifecycle import Allocation, Ledger, Order
 
@@ -43,9 +46,11 @@ LOT = {"future": 1, "etf": 100}          # contracts / shares per lot
 LOTS = {"future": (1, 40), "etf": (5, 300)}
 SETTLE_HOUR_UTC = 15                     # DVP settlement time on the settlement date
 # Deleted in this order on each run; reconciliation results go with the trades they cover.
-SIMULATED_TABLES = ["recon_daily", "recon_trades", "recon_breaks", "recon_runs",
-                    "cpty_injections", "cpty_records", "lifecycle_events", "allocations",
-                    "executions", "orders", "accounts", "sim_runs"]
+SIMULATED_TABLES = ["risk_positions", "risk_daily", "risk_alerts", "risk_runs",
+                    "recon_daily", "recon_trades", "recon_breaks", "recon_runs",
+                    "cpty_injections", "cpty_records", "order_injections",
+                    "lifecycle_events", "allocations", "executions", "orders", "accounts",
+                    "sim_runs"]
 
 
 @dataclass(frozen=True)
@@ -65,6 +70,8 @@ class Params:
     duplicate_rate: float = 0.005        # confirmations sent twice
     unknown_trade_rate: float = 0.02     # per broker and session: another client's trade
     custodian_error_rate: float = 0.03   # settlement records with an error
+    # Orders entered wrong on purpose, to exercise the pre-trade checks: per session.
+    bad_order_rate: float = 0.05
 
 
 @dataclass(frozen=True)
@@ -134,9 +141,12 @@ def _clock(hourly: dict[str, pd.DataFrame]) -> pd.Timestamp:
 
 
 def simulate(conn: sqlite3.Connection, catalog: Catalog, params: Params = Params(),
-             clock: pd.Timestamp | None = None) -> dict[str, int]:
+             clock: pd.Timestamp | None = None,
+             limits: Limits | None = None) -> dict[str, int]:
     """Replace the simulated desk with a fresh deterministic run. Returns row counts."""
     rng = np.random.default_rng(params.seed)
+    bad_rng = np.random.default_rng([params.seed, 3])   # bad orders: their own stream
+    limits = limits or load_limits()
     insts = {i.symbol: i for i in catalog.instruments}
     hourly = {s: queries.hourly_bars(conn, s) for s in insts}
     clock = clock or _clock(hourly)
@@ -166,20 +176,25 @@ def simulate(conn: sqlite3.Connection, catalog: Catalog, params: Params = Params
         for day in days:
             eligible = [s for s in insts if day in bars[s] and day in sessions[s]
                         and day not in blocked[s]]
-            for seq in range(rng.poisson(params.orders_per_session) if eligible else 0):
+            count = rng.poisson(params.orders_per_session) if eligible else 0
+            for seq in range(count):
                 inst = insts[eligible[rng.integers(len(eligible))]]
                 _one_order(ledger, rng, params, run_id, inst, day, seq, bars[inst.symbol][day],
-                           sessions[inst.symbol], clock)
+                           sessions[inst.symbol], clock, limits)
+            if eligible and bad_rng.random() < params.bad_order_rate:
+                inst = insts[eligible[bad_rng.integers(len(eligible))]]
+                _bad_order(ledger, bad_rng, run_id, inst, day, count, bars[inst.symbol][day],
+                           sessions[inst.symbol], clock, limits)
         statements.generate(conn, params, clock)
     counts = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
               for t in ["orders", "executions", "allocations", "lifecycle_events",
-                        "cpty_records", "cpty_injections"]}
+                        "cpty_records", "cpty_injections", "order_injections"]}
     return {"run_id": run_id, **counts}
 
 
 def _one_order(ledger: Ledger, rng: np.random.Generator, p: Params, run_id: int,
                inst: Instrument, day: pd.Timestamp, seq: int, day_bars: list[Bar],
-               sessions: pd.DatetimeIndex, clock: pd.Timestamp) -> None:
+               sessions: pd.DatetimeIndex, clock: pd.Timestamp, limits: Limits) -> None:
     kind = inst.asset_class
     first = int(rng.integers(len(day_bars)))
     arrival_bar = day_bars[first]
@@ -197,12 +212,18 @@ def _one_order(ledger: Ledger, rng: np.random.Generator, p: Params, run_id: int,
                 if inst.expiry_rule else None)
     order_id = f"ORD-{day:%Y%m%d}-{seq + 1:03d}"
     broker = BROKERS[rng.integers(len(BROKERS))]
-    ledger.new_order(Order(
+    order = Order(
         order_id, run_id, inst.symbol, contract, side, lots * LOT[kind],
         "LIMIT" if limit is not None else "MARKET", limit,
         TRADERS[rng.integers(len(TRADERS))], broker,
         day.date().isoformat(), stamp(arrival), arrival_bar.open,
-    ))
+    )
+    failed = pretrade.hard_checks(inst.symbol, order.quantity, limit, arrival_bar.open,
+                                  inst.multiplier, limits)
+    if failed:
+        ledger.reject(order, "; ".join(f["detail"] for f in failed))
+        return
+    ledger.new_order(order)
 
     # Work the order over the next few bars of the session.
     working = day_bars[first: first + int(rng.integers(1, 5))]
@@ -236,6 +257,46 @@ def _one_order(ledger: Ledger, rng: np.random.Generator, p: Params, run_id: int,
     done = last_fill if filled_lots == lots else session_end
     _allocate_and_settle(ledger, rng, p, inst, order_id, side, broker, day, filled_lots,
                          done, clock)
+
+
+def _bad_order(ledger: Ledger, rng: np.random.Generator, run_id: int, inst: Instrument,
+               day: pd.Timestamp, seq: int, day_bars: list[Bar], sessions: pd.DatetimeIndex,
+               clock: pd.Timestamp, limits: Limits) -> None:
+    """An order entered wrong, as a hard pre-trade check must catch it: a size far past the
+    order limit (extra digits), or a limit price with a slipped decimal point."""
+    kind = inst.asset_class
+    bar = day_bars[int(rng.integers(len(day_bars)))]
+    arrival = bar.start + pd.Timedelta(seconds=int(rng.integers(0, 120)))
+    if arrival > clock:
+        return
+    side = "BUY" if rng.random() < 0.5 else "SELL"
+    lots = int(rng.integers(LOTS[kind][0], LOTS[kind][1] + 1))
+    if rng.random() < 0.5:
+        error = "SIZE"
+        lot = LOT[kind]
+        quantity = float(np.ceil(limits.max_order[inst.symbol] * rng.uniform(1.5, 10) / lot)
+                         * lot)
+        limit = None
+        detail = f"size {quantity:,.0f} entered; order limit {limits.max_order[inst.symbol]:,.0f}"
+    else:
+        error = "PRICE"
+        quantity = float(lots * LOT[kind])
+        slip = 10.0 if rng.random() < 0.5 else 0.1
+        limit = round(round(bar.open * slip / inst.tick) * inst.tick, 10)
+        detail = f"limit {limit:g} entered for a price near {bar.open:g}"
+    contract = (contracts.front_contract(inst, day, sessions)[0]
+                if inst.expiry_rule else None)
+    order = Order(f"ORD-{day:%Y%m%d}-{seq + 1:03d}", run_id, inst.symbol, contract, side,
+                  quantity, "LIMIT" if limit is not None else "MARKET", limit,
+                  TRADERS[rng.integers(len(TRADERS))], BROKERS[rng.integers(len(BROKERS))],
+                  day.date().isoformat(), stamp(arrival), bar.open)
+    failed = pretrade.hard_checks(inst.symbol, quantity, limit, bar.open, inst.multiplier,
+                                  limits)
+    if not failed:
+        raise AssertionError(f"bad order {order.order_id} passed the hard checks")
+    ledger.reject(order, "; ".join(f["detail"] for f in failed))
+    ledger.conn.execute("INSERT INTO order_injections (order_id, error, detail) "
+                        "VALUES (?,?,?)", (order.order_id, error, detail))
 
 
 def _allocate_and_settle(ledger: Ledger, rng: np.random.Generator, p: Params,
