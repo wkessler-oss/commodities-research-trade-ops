@@ -15,7 +15,12 @@ from commodity_platform.config import load_catalog
 from commodity_platform.dashboard import charts, tables
 from commodity_platform.dashboard import data as dd
 from commodity_platform.dashboard import desk as dk
+from commodity_platform.dashboard import risk_view as rv
+from commodity_platform.dashboard import tca_view as tv
+from commodity_platform.execution import report as exec_report
 from commodity_platform.recon import run as recon_run
+from commodity_platform.risk import limits as lim
+from commodity_platform.risk import run as risk_run
 from commodity_platform.trading import simulate
 
 APP = str(Path(dd.__file__).with_name("app.py"))
@@ -40,7 +45,7 @@ NOISY = simulate.Params(sessions=30, missing_confirm_rate=0.05, settle_fail_rate
                         unknown_trade_rate=0.2, custodian_error_rate=0.3)
 
 
-def build_desk(path, reconcile: bool):
+def build_desk(path, reconcile: bool, risk: bool | None = None):
     catalog = load_catalog()
     conn = db.connect(path)
     db.init(conn, catalog)
@@ -52,6 +57,8 @@ def build_desk(path, reconcile: bool):
     simulate.simulate(conn, catalog, NOISY)
     if reconcile:
         recon_run.reconcile_all(conn)
+    if reconcile if risk is None else risk:
+        risk_run.run(conn, catalog)
     conn.close()
     return path
 
@@ -66,6 +73,20 @@ def desk_store(tmp_path_factory):
 def desk(desk_store):
     conn = dd.connect_read_only(desk_store)
     yield dk.load(conn)
+    conn.close()
+
+
+@pytest.fixture(scope="module")
+def tca(desk_store):
+    conn = dd.connect_read_only(desk_store)
+    yield tv.load(conn, load_catalog())
+    conn.close()
+
+
+@pytest.fixture(scope="module")
+def risk(desk_store):
+    conn = dd.connect_read_only(desk_store)
+    yield rv.load(conn)
     conn.close()
 
 
@@ -232,6 +253,193 @@ def test_workbook_download(desk):
     assert {"Summary", "Open items", "Engine check"} <= set(book.sheetnames)
 
 
+# --- execution ------------------------------------------------------------------------
+
+
+def test_execution_is_none_until_simulated(ro):
+    assert tv.load(ro, load_catalog()) is None
+
+
+def test_execution_headline_and_groups(tca):
+    h = tv.headline(tca)
+    summary = tca.sheets["Summary"].iloc[0]
+    assert h["orders"] == len(tca.sheets["Orders"]) and h["notional"] == summary.notional
+    assert h["outliers"] == tca.sheets["Outliers"].order_id.nunique() > 0
+    by_size, key = tv.grouped(tca, "Order size")
+    assert key == "size"
+    assert by_size["size"].tolist() == [s for s in tv.SIZE_ORDER if s in set(by_size["size"])]
+    by_type, key = tv.grouped(tca, "Order type")
+    long = tv.costs_long(by_type, key)
+    assert set(long.benchmark) == set(tv.BENCHMARKS.values())
+    assert len(long) == len(by_type) * len(tv.BENCHMARKS)
+    limit = by_type.set_index("order_type").loc["LIMIT"]
+    got = long[(long.group == "LIMIT") & (long.benchmark == "Shortfall")].bps.item()
+    assert got == limit.shortfall_bps
+
+
+def test_execution_scatter_and_outliers(tca):
+    points = tv.scatter(tca)
+    costs = tca.sheets["Orders"]
+    assert len(points) == ((costs.filled > 0) & (costs.pct_adv > 0)).sum()
+    assert set(points[points.outlier].order_id) == set(tca.sheets["Outliers"].order_id)
+    shown = tv.outliers(tca)
+    raw = tca.sheets["Outliers"]
+    for got, r in zip(shown.itertuples(), raw.itertuples(), strict=True):
+        unit = "%" if r.rule == "participation" else " bps"
+        assert got.value.endswith(unit) and got.typical.endswith(unit)
+    picked = tv.filter_orders(costs, ["NG"], ["LIMIT"])
+    assert len(picked) and set(picked.symbol) == {"NG"} and set(picked.order_type) == {"LIMIT"}
+    assert picked.trade_date.is_monotonic_decreasing
+
+
+def test_order_day_in_exchange_local_time(desk_store, tca):
+    conn = dd.connect_read_only(desk_store)
+    try:
+        catalog = load_catalog()
+        filled = tca.orders[tca.orders.filled > 0]
+        etf = filled[filled.symbol == "USO"].iloc[0]
+        day = tv.order_day(conn, catalog, tca, etf.order_id)
+        # NYSE hours as New York wall-clock time, with no zone attached.
+        assert day.bars.start.dt.tz is None and day.tz == "America/New_York"
+        assert day.bars.start.min().strftime("%H:%M") == "09:30"
+        fills = tca.fills[tca.fills.order_id == etf.order_id]
+        assert len(day.fills) == len(fills)
+        assert day.start == pd.Timestamp(etf.arrival_utc).tz_convert(day.tz).tz_localize(None)
+        assert day.start <= day.end == day.fills["at"].max()
+        levels = day.levels.set_index("level").price
+        assert levels["Arrival"] == etf.arrival_price
+        assert levels["Average fill"] == pytest.approx(etf.avg_price)
+        assert ("Limit" in levels) == (etf.order_type == "LIMIT")
+        cost = tca.sheets["Orders"].set_index("order_id").loc[etf.order_id]
+        assert levels["Interval VWAP"] == cost.interval_vwap
+        # An order that never filled is drawn too, from arrival only.
+        unfilled = tca.orders[(tca.orders.filled == 0) & (tca.orders.status != "REJECTED")]
+        if len(unfilled):
+            none = tv.order_day(conn, catalog, tca, unfilled.order_id.iloc[0])
+            assert none.fills.empty and none.start == none.end
+            assert "Interval VWAP" not in set(none.levels.level)
+    finally:
+        conn.close()
+
+
+def test_execution_workbook_download(tca):
+    book = load_workbook(io.BytesIO(tv.workbook(tca, NOW)))
+    assert book["Notes"]["A2"].value == "SIMULATED"
+    assert set(tca.sheets) <= set(book.sheetnames)
+
+
+# --- risk -----------------------------------------------------------------------------
+
+
+def test_risk_is_none_until_run(ro, tmp_path):
+    assert rv.load(ro) is None
+    path = build_desk(tmp_path / "platform.db", reconcile=False)
+    conn = dd.connect_read_only(path)
+    try:
+        assert rv.load(conn) is None
+    finally:
+        conn.close()
+
+
+def test_risk_headline_matches_the_stored_run(risk, desk):
+    h = rv.headline(risk)
+    last = risk.stored["daily"].iloc[-1]
+    assert h["date"] == last.date and h["gross"] == last.gross_value
+    assert h["var_use"] == pytest.approx(last.var_99 / risk.limits.var_99)
+    alerts = risk.stored["alerts"]
+    breach = alerts[(alerts.stage == "END_OF_DAY") & (alerts.action == "BREACH")]
+    assert h["breaches"] == len(breach) and h["breach_days"] == breach.date.nunique()
+    # Orders, not alerts: one order can fail two hard checks.
+    assert h["rejected"] == (desk.orders.status == "REJECTED").sum() > 0
+
+
+def test_risk_uses_the_limits_stored_with_the_run(tmp_path):
+    path = build_desk(tmp_path / "platform.db", reconcile=False)
+    tight = lim.load()
+    tight = type(tight)(**{**tight.as_dict(), "var_99": 12345.0})
+    conn = db.connect(path)
+    risk_run.run(conn, load_catalog(), tight)
+    conn.close()
+    conn = dd.connect_read_only(path)
+    try:
+        stored = rv.load(conn)
+    finally:
+        conn.close()
+    assert stored.limits == tight != lim.load()
+    assert rv.headline(stored)["var_use"] == pytest.approx(
+        stored.stored["daily"].var_99.iloc[-1] / 12345.0)
+
+
+def test_headline_counts_orders_and_days():
+    daily = pd.DataFrame({"date": ["2026-11-30", "2026-12-01"], "gross_value": 1.0,
+                          "net_value": 1.0, "var_99": 1.0, "cum_pnl": 0.0, "drawdown": 0.0})
+    alerts = pd.DataFrame({
+        "stage": ["PRE_TRADE", "PRE_TRADE", "END_OF_DAY", "END_OF_DAY", "END_OF_DAY"],
+        "entity": ["O1", "O1", "DESK", "CL", "DESK"],
+        "action": ["REJECT", "REJECT", "BREACH", "BREACH", "BREACH"],
+        "date": ["2026-11-30", "2026-11-30", "2026-11-30", "2026-11-30", "2026-12-01"]})
+    h = rv.headline(rv.Risk(None, lim.load(), {"daily": daily, "alerts": alerts}, {}))
+    assert h["rejected"] == 1                        # one order failing two checks
+    assert h["breaches"] == 3 and h["breach_days"] == 2
+
+
+def test_size_groups_read_small_to_large():
+    by_size = pd.DataFrame({"size": sorted(tv.SIZE_ORDER), "orders": [1, 2, 3]})
+    x = tv.Execution({}, {"By size": by_size}, pd.DataFrame(), pd.DataFrame())
+    assert tv.grouped(x, "Order size")[0]["size"].tolist() == tv.SIZE_ORDER
+    assert sorted(tv.SIZE_ORDER) != tv.SIZE_ORDER
+
+
+def test_var_backtest_matches_the_workbook(risk):
+    test = rv.backtest(risk)
+    summary = risk.sheets["VaR backtest"].iloc[0]
+    assert len(test) == summary.days and test.exception.sum() == summary.exceptions
+    daily = rv.daily(risk)
+    # The same days as the workbook's exceptions, dated by the day of the loss.
+    hits = pd.to_datetime(risk.sheets["VaR exceptions"].date)
+    after = [daily.index[daily.index.get_loc(d) + 1] for d in hits]
+    assert list(test.index[test.exception]) == after and len(after)
+    # The P&L of day t against the VaR at t - 1.
+    assert test["var"].iloc[0] == daily.var_99.iloc[0]
+    assert test.pnl.iloc[0] == daily.held_pnl.iloc[1]
+    lines = rv.var_lines(risk)
+    assert list(lines.columns) == ["VaR 99%", "ES 97.5%"] and len(lines) == len(daily)
+    assert rv.pnl_lines(risk)["Cumulative P&L"].iloc[-1] == daily.cum_pnl.iloc[-1]
+
+
+def test_alert_log_filters_and_units(risk):
+    alerts = risk.stored["alerts"]
+    log = rv.alert_log(alerts, ["END_OF_DAY"], ["DAILY_LOSS"], ["WARN", "BREACH"])
+    expected = (alerts.stage == "END_OF_DAY") & (alerts.check_name == "DAILY_LOSS")
+    assert len(log) == expected.sum() > 0
+    assert log.at_utc.is_monotonic_decreasing
+    assert log.value.str.startswith("$").all() and log.limit_value.str.startswith("$").all()
+    assert rv.show_value("CONCENTRATION", 0.6234) == "62.3%"
+    assert rv.show_value("ADV_SHARE", 0.0055) == "0.55%"       # against a 0.5% limit
+    assert rv.show_value("NET_POSITION", 360500.0) == "360,500"
+    assert rv.show_value("ORDER_NOTIONAL", 1e7) == "$10,000,000"
+    assert rv.show_value("VAR_99", np.nan) == ""
+    limits = rv.limits_shown(risk).set_index("item").limit
+    assert limits["Warn at"] == "80.0%" and limits["VaR 99% 1-day"].startswith("$")
+    assert limits["CL order size"] == "100"
+
+
+def test_positions_on_a_day_add_up(risk):
+    daily = rv.daily(risk)
+    day = risk.stored["positions"].date.iloc[len(risk.stored["positions"]) // 2]
+    pos = rv.positions_on(risk, day)
+    assert "date" not in pos.columns and len(pos)
+    assert pos.market_value.sum() == pytest.approx(daily.net_value[day])
+    exposure = rv.exposure(risk)
+    assert exposure.net_value.sum() == pytest.approx(daily.net_value.iloc[-1])
+
+
+def test_risk_workbook_download(risk, desk):
+    book = load_workbook(io.BytesIO(rv.workbook(risk, desk.run, NOW)))
+    assert book["Notes"]["A2"].value == "SIMULATED"
+    assert {"Alerts", "VaR backtest", "Limits"} <= set(book.sheetnames)
+
+
 # --- tables ---------------------------------------------------------------------------
 
 
@@ -242,6 +450,23 @@ def test_desk_formats():
     _, a, b = shown(tables.styled(frame))
     assert a[1:] == ["5", "80.1235", "87.9%", "-0.0050", "400,617"]
     assert b[1:] == ["24,200", "3.2000", "100.0%", "+200.0000", "77,440"]
+
+
+def test_execution_and_risk_formats():
+    frame = pd.DataFrame({"arrival_bps": [-58.74, 7.0], "hourly_range_bps": [98.1, 48.9],
+                          "participation": [0.00213, 0.087], "beat_vwap": [0.856, 0.5],
+                          "range_position": [0.513, 1.0], "utilization": [0.84, 1.139],
+                          "mark": [86.41, 3.485]})
+    header, a, b = shown(tables.styled(frame))
+    assert a[1:] == ["-58.7", "98.1", "0.21%", "85.6%", "0.51", "84.0%", "86.4100"]
+    assert b[1:] == ["+7.0", "48.9", "8.70%", "50.0%", "1.00", "113.9%", "3.4850"]
+    # A workbook's own labels win for its tables; the shared ones elsewhere.
+    labelled = shown(tables.styled(pd.DataFrame({"symbol": ["CL"], "value": [1.0]}),
+                                   labels=exec_report.LABELS))[0]
+    assert labelled[1:] == ["Instrument", "Value"]
+    assert shown(tables.styled(pd.DataFrame({"symbol": ["CL"]})))[0][1:] == ["Symbol"]
+    assert tables.card(pd.Series({"arrival_bps": 2.0}), exec_report.LABELS).values.tolist() \
+        == [["vs arrival (bps)", "+2.0"]]
 
 
 def test_card_leaves_out_empty_fields():
@@ -323,6 +548,24 @@ def test_every_chart_compiles():
                                            "source": ["Broker", "Custodian"],
                                            "raised": [3, 1], "total": [4, 4]}),
                              charts.named_scale(["Broker", "Custodian"])),
+        charts.grouped_bars(pd.DataFrame({"group": ["A", "A"], "benchmark": ["x", "y"],
+                                          "bps": [1.0, -2.0]}), ["A"],
+                            charts.named_scale(["x", "y"]), "bps"),
+        charts.cost_scatter(pd.DataFrame({
+            "order_id": ["O1", "O2"], "symbol": "CL", "side": "BUY", "order_type": "MARKET",
+            "pct_adv": [0.001, 0.01], "participation": 0.01, "interval_vwap_bps": [1.0, 9.0],
+            "notional": 1e6, "outlier": [False, True]}), charts.symbol_scale(["CL"], ["CL"])),
+        charts.profile(pd.DataFrame({"CL": [0.4, 0.6]}, pd.Index(["09:00", "10:00"],
+                                                                 name="hour")),
+                       charts.symbol_scale(["CL"], ["CL"])),
+        charts.lines_with_limit(wide, "USD", "$,.0f", charts.named_scale(["CL", "BZ"]),
+                                120.0, 96.0),
+        charts.backtest(pd.DataFrame({"pnl": [1.0, -5.0], "var": [2.0, 2.0],
+                                      "exception": [False, True]}, days[:2])),
+        charts.exposure_bars(pd.DataFrame({"symbol": ["CL"], "net_quantity": [-3.0],
+                                           "net_value": [-1e5], "gross_value": [1e5],
+                                           "net_use": [0.1]}),
+                             charts.symbol_scale(["CL"], ["CL"])),
     ):
         spec = chart.to_dict()
         assert spec.get("layer") or spec.get("mark")
@@ -339,13 +582,13 @@ def run_app(monkeypatch, path) -> AppTest:
 def test_page_renders_every_tab(monkeypatch, store):
     at = run_app(monkeypatch, store)
     assert not at.exception
-    assert [t.label for t in at.tabs] == ["Markets", "Fundamentals", "Trades", "Breaks",
-                                          "Data quality"]
+    assert [t.label for t in at.tabs] == ["Markets", "Fundamentals", "Trades", "Execution",
+                                          "Risk", "Breaks", "Data quality"]
     labels = [m.label for m in at.metric]
     assert {"WTI", "Brent", "Henry Hub gas", "Errors", "Warnings"} <= set(labels)
     assert len(at.dataframe) >= 7
-    # Nothing simulated in this store: both desk tabs say so, and say how.
-    assert sum("Simulated" in w.value for w in at.warning) == 2
+    # Nothing simulated in this store: every desk tab says so, and says how.
+    assert sum("Simulated" in w.value for w in at.warning) == 4
     assert any("Run `uv run cplat simulate`" in i.value for i in at.info)
 
 
@@ -394,3 +637,38 @@ def test_breaks_tab_before_reconciliation(monkeypatch, tmp_path):
     at = run_app(monkeypatch, build_desk(tmp_path / "platform.db", reconcile=False))
     assert not at.exception
     assert any("Not reconciled yet" in i.value for i in at.info)
+
+
+def test_execution_and_risk_tabs(monkeypatch, desk_store, tca, risk):
+    at = run_app(monkeypatch, desk_store)
+    assert not at.exception
+    metrics = {m.label: m for m in at.metric}
+    h = tv.headline(tca)
+    assert metrics["vs interval VWAP"].value == f"{h['interval_vwap_bps']:+.1f} bps"
+    assert metrics["Outliers"].value == str(h["outliers"])
+    assert metrics["Rejected orders"].value == str(rv.headline(risk)["rejected"])
+    assert metrics["VaR 99%, 1 day"].delta.endswith("of limit")
+    # Regroup the costs, open an order that never filled, filter the alert log, and look
+    # at an earlier day's positions.
+    at.segmented_control(key="tca_group").set_value("Order size").run()
+    unfilled = tca.orders[(tca.orders.filled == 0) & (tca.orders.status != "REJECTED")]
+    at.selectbox(key="tca_order").set_value(unfilled.order_id.iloc[0]).run()
+    assert not at.exception
+    at.multiselect(key="risk_actions").set_value(["BREACH"]).run()
+    alerts = risk.stored["alerts"]
+    count = (alerts.action == "BREACH").sum()
+    assert any(c.value.startswith(f"{count:,} of {len(alerts):,} alerts") for c in at.caption)
+    day = sorted(risk.stored["positions"].date.unique())[0]
+    at.selectbox(key="risk_day").set_value(day).run()
+    assert not at.exception
+    test = risk.sheets["VaR backtest"].iloc[0]
+    assert any(f"on {test.exceptions:.0f} of {test.days:.0f} days" in c.value
+               for c in at.caption)
+
+
+def test_risk_tab_before_a_risk_run(monkeypatch, tmp_path):
+    at = run_app(monkeypatch, build_desk(tmp_path / "platform.db", reconcile=True,
+                                         risk=False))
+    assert not at.exception
+    assert any("No risk run yet" in i.value for i in at.info)
+    assert "Outliers" in {m.label for m in at.metric}      # execution needs no stored run

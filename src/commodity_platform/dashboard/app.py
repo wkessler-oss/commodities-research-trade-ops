@@ -1,9 +1,9 @@
-"""Streamlit dashboard: markets, fundamentals, the simulated desk, its reconciliation, and
-data quality. Run with `cplat dashboard`.
+"""Streamlit dashboard: markets, fundamentals, the simulated desk with its execution
+quality, risk and reconciliation, and data quality. Run with `cplat dashboard`.
 
 It reads the same SQLite store as the command line and never changes stored data, except
-for the first-run download offered when the store is empty. The Trades and Breaks tabs
-show simulated trades and are labeled as such.
+for the first-run download offered when the store is empty. The Trades, Execution, Risk
+and Breaks tabs show simulated trades and are labeled as such.
 """
 
 from __future__ import annotations
@@ -19,8 +19,14 @@ from commodity_platform.config import db_path, load_catalog
 from commodity_platform.dashboard import charts, tables
 from commodity_platform.dashboard import data as dd
 from commodity_platform.dashboard import desk as dk
+from commodity_platform.dashboard import risk_view as rv
+from commodity_platform.dashboard import tca_view as tv
+from commodity_platform.execution import report as exec_report
+from commodity_platform.execution import tca
 from commodity_platform.ingestion.runner import refresh
 from commodity_platform.recon import report as recon_report
+from commodity_platform.risk import report as risk_report
+from commodity_platform.risk import var as risk_var
 
 # Short labels for the price tiles; the full name is in each tile's help.
 SHORT = {"CL": "WTI", "BZ": "Brent", "NG": "Henry Hub gas", "USO": "Crude ETF (USO)",
@@ -56,8 +62,47 @@ def recon_workbook(path: str, modified: float) -> bytes:
     return dk.workbook(desk_snapshot(path, modified), datetime.now(UTC))
 
 
-def card(row: pd.Series) -> None:
-    items = tables.card(row)
+@st.cache_data(show_spinner="Measuring execution quality...", max_entries=4)
+def execution_snapshot(path: str, modified: float) -> tv.Execution | None:
+    conn = dd.connect_read_only(Path(path))
+    try:
+        return tv.load(conn, load_catalog())
+    finally:
+        conn.close()
+
+
+@st.cache_data(show_spinner=False, max_entries=64)
+def order_day(path: str, modified: float, order_id: str) -> tv.OrderDay:
+    conn = dd.connect_read_only(Path(path))
+    try:
+        return tv.order_day(conn, load_catalog(), execution_snapshot(path, modified),
+                            order_id)
+    finally:
+        conn.close()
+
+
+@st.cache_data(show_spinner=False, max_entries=2)
+def execution_workbook(path: str, modified: float) -> bytes:
+    return tv.workbook(execution_snapshot(path, modified), datetime.now(UTC))
+
+
+@st.cache_data(show_spinner="Reading the risk run...", max_entries=4)
+def risk_snapshot(path: str, modified: float) -> rv.Risk | None:
+    conn = dd.connect_read_only(Path(path))
+    try:
+        return rv.load(conn)
+    finally:
+        conn.close()
+
+
+@st.cache_data(show_spinner=False, max_entries=2)
+def risk_workbook(path: str, modified: float) -> bytes:
+    return rv.workbook(risk_snapshot(path, modified), desk_snapshot(path, modified).run,
+                       datetime.now(UTC))
+
+
+def card(row: pd.Series, labels: dict[str, str] | None = None) -> None:
+    items = tables.card(row, labels)
     # Tall enough for every row: 35px a row plus the header.
     st.dataframe(items, width="stretch", hide_index=True, height=35 * (len(items) + 1) + 3)
 
@@ -71,6 +116,14 @@ def table(frame: pd.DataFrame, height: int | None = None, stale=None, **options)
 
 def pct(value: float) -> str | None:
     return None if pd.isna(value) else f"{value:+.1%}"
+
+
+def bps(value: float) -> str:
+    return "–" if pd.isna(value) else f"{value:+.1f} bps"
+
+
+def usd_m(value: float) -> str:
+    return f"${value / 1e6:,.1f}m".replace("$-", "−$")
 
 
 def first_run(path: Path) -> None:
@@ -109,8 +162,8 @@ def sidebar(latest: date) -> date | None:
     st.sidebar.divider()
     st.sidebar.caption(
         "Market and fundamental data are real: US Energy Information Administration and "
-        "Yahoo Finance. The Trades and Breaks tabs are simulated: synthetic trades, priced "
-        "from that real data. The cutoff does not apply to them."
+        "Yahoo Finance. The Trades, Execution, Risk and Breaks tabs are simulated: "
+        "synthetic trades, priced from that real data. The cutoff does not apply to them."
     )
     return as_of
 
@@ -323,6 +376,259 @@ def trades(desk: dk.Desk | None, catalog) -> None:
     table(dk.by_instrument(desk.orders))
 
 
+def execution(x: tv.Execution | None, path: Path, catalog) -> None:
+    st.warning("**Simulated.** Orders and fills are synthetic, made by `cplat simulate`. "
+               "Every benchmark (arrival, VWAP, ranges, closes, volumes) is real market "
+               "data.", icon=":material/science:")
+    if x is None:
+        st.info("No simulated trades yet. Run `uv run cplat simulate`.")
+        return
+    h = tv.headline(x)
+    st.caption(f"Trade dates {x.run['first_date']} to {x.run['last_date']}: {h['orders']:,} "
+               "finished orders, filled or cancelled at the close. Costs are in basis points "
+               "of each benchmark: positive is a cost, negative a saving. Averages are "
+               "weighted by filled notional.")
+    cols = st.columns(6)
+    cols[0].metric("Filled notional", f"${h['notional'] / 1e6:,.0f}m",
+                   help=f"{h['filled_orders']:,} of {h['orders']:,} finished orders filled "
+                        "at least in part.")
+    cols[1].metric("vs arrival", bps(h["arrival_bps"]),
+                   help="Average fill price against the open of the hourly bar the order "
+                        "arrived in: the price when the decision was made.")
+    cols[2].metric("vs interval VWAP", bps(h["interval_vwap_bps"]),
+                   help="Against the volume-weighted price of the hours the order worked "
+                        "in, which takes out the market's own move.")
+    cols[3].metric("Shortfall", bps(h["shortfall_bps"]),
+                   help="Cost against arrival on the filled part, plus the move from arrival "
+                        "to the close on what was not filled, over the order's value at "
+                        "arrival. The price of not finishing.")
+    cols[4].metric("Beat interval VWAP", f"{h['beat_vwap']:.0%}",
+                   help="Share of filled orders whose average price was better than the "
+                        "interval VWAP.")
+    cols[5].metric("Outliers", h["outliers"],
+                   help=f"Orders whose cost against interval VWAP is more than "
+                        f"{tca.OUTLIER_Z:g} robust standard deviations from "
+                        "the instrument's median, or that took over "
+                        f"{tca.HIGH_PARTICIPATION:.0%} of the market's volume.")
+
+    st.subheader("Costs by group")
+    grouping = st.segmented_control("Group by", list(tv.GROUPINGS), default="Order type",
+                                    required=True, key="tca_group")
+    summary, key = tv.grouped(x, grouping)
+    left, right = st.columns([3, 2])
+    with left:
+        st.altair_chart(charts.grouped_bars(
+            tv.costs_long(summary, key), summary[key].astype(str).tolist(),
+            charts.named_scale(list(tv.BENCHMARKS.values())), "bps, positive is a cost"),
+            width="stretch")
+    with right:
+        st.caption("**vs arrival** is what the trading cost from the decision price. **vs "
+                   "interval VWAP** compares it with the market over the same hours. "
+                   "**Shortfall** also charges unfilled quantity with the move from arrival "
+                   "to the close, which is how a limit order's missed fills show up.")
+        st.caption("Fills are simulated evenly through each bar's range, with no market "
+                   "impact and no broker or trader skill, so differences between brokers or "
+                   "traders here are noise.")
+    table(summary, labels=exec_report.LABELS)
+
+    symbols = [i.symbol for i in catalog.instruments]
+    left, right = st.columns(2)
+    with left:
+        st.subheader("Cost against order size")
+        points = tv.scatter(x)
+        st.altair_chart(charts.cost_scatter(points, charts.symbol_scale(
+            symbols, [s for s in symbols if s in set(points.symbol)])), width="stretch")
+        st.caption("Each filled order. Order size against the 20-day average daily volume "
+                   "before the trade date, log scale. Ringed: outliers.")
+    with right:
+        st.subheader("Volume by hour")
+        profile = x.sheets["Volume by hour"].set_index("hour")
+        st.altair_chart(charts.profile(profile, charts.symbol_scale(
+            symbols, list(profile.columns))), width="stretch")
+        st.caption("Share of each instrument's day-session volume by hour, over the days the "
+                   "desk traded. Futures in Chicago time, ETFs in New York time.")
+
+    st.subheader("Liquidity")
+    table(x.sheets["Liquidity"], labels=exec_report.LABELS)
+    st.caption("ADV: average daily volume over the 20 sessions before the last trade date. "
+               "Hourly range: median high-low range of a day-session hour. Participation: "
+               "quantity filled over the market's volume in the hours worked.")
+
+    st.subheader("Outliers")
+    flagged = tv.outliers(x)
+    if flagged.empty:
+        st.caption("None.")
+    else:
+        table(flagged, labels=exec_report.LABELS)
+
+    st.subheader("Orders")
+    costs = x.sheets["Orders"]
+    left, right = st.columns(2)
+    picked = left.multiselect("Instruments", symbols, default=symbols, key="tca_symbols")
+    types = sorted(costs.order_type.unique())
+    kinds = right.multiselect("Order type", types, default=types, key="tca_types")
+    shown = tv.filter_orders(costs, picked, kinds)
+    columns = ["order_id", "trade_date", "symbol", "side", "order_type", "quantity",
+               "filled", "fill_rate", "arrival_price", "avg_price", "interval_vwap",
+               "arrival_bps", "interval_vwap_bps", "shortfall_bps", "range_position",
+               "participation", "pct_adv"]
+    table(shown[columns].reset_index(drop=True), height=320, labels=exec_report.LABELS,
+          stale=shown.order_id.isin(flagged.order_id).to_numpy())
+    st.caption(f"{len(shown):,} of {len(costs):,} orders, latest first. Shaded: outliers.")
+
+    st.subheader("Order detail")
+    ordered = (flagged.order_id.drop_duplicates().tolist()
+               + [o for o in shown.order_id if o not in set(flagged.order_id)])
+    names = {o: f"{o} · outlier" if o in set(flagged.order_id) else o for o in ordered}
+    order_id = st.selectbox("Order", ordered, key="tca_order", format_func=names.get)
+    if order_id:
+        row = costs.set_index("order_id", drop=False).loc[order_id]
+        left, right = st.columns([2, 3])
+        with left:
+            card(row[["order_id", "trade_date", "symbol", "side", "order_type", "broker",
+                      "quantity", "filled", "arrival_price", "avg_price", "interval_vwap",
+                      "day_vwap", "close", "arrival_bps", "interval_vwap_bps",
+                      "day_vwap_bps", "close_bps", "shortfall_bps", "range_position",
+                      "minutes", "participation", "pct_adv"]], labels=exec_report.LABELS)
+        with right:
+            day = order_day(str(path), path.stat().st_mtime, order_id)
+            st.altair_chart(charts.order_day(day), width="stretch")
+            st.caption("The day's hourly bars, high to low, in exchange local time. Black "
+                       "dots: the fills. Shaded: from arrival to the last fill; the interval "
+                       "VWAP covers the whole hours in it.")
+            table(day.fills.drop(columns="at"))
+    st.download_button(
+        "Download the execution workbook", execution_workbook(str(path), path.stat().st_mtime),
+        file_name=f"execution_{x.run['last_date']}.xlsx", icon=":material/download:",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+def risk(r: rv.Risk | None, desk: dk.Desk | None, path: Path, catalog) -> None:
+    st.warning("**Simulated.** Positions come from the simulated trades, made by `cplat "
+               "simulate`. Marks, returns and volumes are real market data. A few orders are "
+               "entered wrong on purpose, to exercise the pre-trade checks.",
+               icon=":material/science:")
+    if desk is None:
+        st.info("No simulated trades yet. Run `uv run cplat simulate`, then "
+                "`uv run cplat risk`.")
+        return
+    if r is None:
+        st.info("No risk run yet. Run `uv run cplat risk`.")
+        return
+    h = rv.headline(r)
+    limits = r.limits
+    st.caption(f"Risk run {r.run.risk_run_id}, {r.run.created_at.replace('T', ' ')[:16]} "
+               f"UTC. Positions marked at each day's close; the last is {h['date']}. Limits "
+               "are the ones the run was checked against.")
+    d = rv.daily(r)
+    recent = d.tail(60)
+    cols = st.columns(6)
+    cols[0].metric("Gross exposure", usd_m(h["gross"]), f"{h['gross_use']:.0%} of limit",
+                   delta_color="off", delta_arrow="off",
+                   help=f"Sum of absolute market values. Limit ${limits.gross / 1e6:,.0f}m.")
+    cols[1].metric("Net exposure", usd_m(h["net"]),
+                   help="Long market value minus short.")
+    cols[2].metric("VaR 99%, 1 day", usd_m(h["var"]), f"{h['var_use']:.0%} of limit",
+                   delta_color="off", delta_arrow="off", chart_data=recent.var_99.tolist(),
+                   help=f"Historical simulation over {risk_var.WINDOW} days of real "
+                        f"returns. Limit ${limits.var_99 / 1e6:,.2f}m. Trend: last 60 "
+                        "closes.")
+    cols[3].metric("Cumulative P&L", usd_m(h["cum_pnl"]),
+                   chart_data=recent.cum_pnl.tolist(),
+                   help=f"Mark-to-market since the first trade date. Drawdown from the peak "
+                        f"{usd_m(h['drawdown'])}. Trend: last 60 closes.")
+    cols[4].metric("Limit breaches", h["breaches"],
+                   help=f"End-of-day checks beyond a limit, on {h['breach_days']} days. "
+                        "Warnings start at "
+                        f"{limits.warn_at:.0%} of a limit.")
+    cols[5].metric("Rejected orders", h["rejected"],
+                   help="Orders a hard pre-trade check stopped before they were sent.")
+
+    left, right = st.columns(2)
+    with left:
+        st.subheader("VaR against its limit")
+        st.altair_chart(charts.lines_with_limit(
+            rv.var_lines(r), "USD", "$,.0f", charts.named_scale(["VaR 99%", "ES 97.5%"]),
+            limits.var_99, limits.warn_at * limits.var_99), width="stretch")
+        st.caption(f"1-day VaR at 99% and expected shortfall at 97.5%. Dashed: the limit "
+                   f"(red) and the warning level, {limits.warn_at:.0%} of it (grey). The two "
+                   "measures track closely: for normal returns, ES at 97.5% is about VaR at "
+                   "99%, which is why regulators chose that level when they moved to ES.")
+    with right:
+        st.subheader("Cumulative P&L and drawdown")
+        st.altair_chart(charts.lines(rv.pnl_lines(r), "USD", "$,.0f", charts.named_scale(
+            ["Cumulative P&L", "Drawdown"]), zero=True, axis_fmt="$,.2s"), width="stretch")
+        st.caption("Drawdown: distance below the highest cumulative P&L so far, counted "
+                   "from zero.")
+
+    st.subheader("VaR backtest")
+    test = r.sheets["VaR backtest"].iloc[0]
+    st.altair_chart(charts.backtest(rv.backtest(r)), width="stretch")
+    st.caption(f"Each day's P&L on positions held overnight against the VaR at the previous "
+               f"close. Losses went beyond VaR on {test.exceptions:.0f} of {test.days:.0f} "
+               f"days, against {test.expected:.1f} expected at 99%; Kupiec's test gives "
+               f"p = {test.kupiec_p:.2f} (below 0.05 would reject the model).")
+
+    exposure = rv.exposure(r)
+    symbols = [i.symbol for i in catalog.instruments]
+    exposure = exposure.set_index("symbol").reindex(
+        [s for s in symbols if s in set(exposure.symbol)]).reset_index()
+    st.subheader(f"Exposure at the close of {h['date']}")
+    left, right = st.columns([3, 2])
+    with left:
+        st.altair_chart(charts.exposure_bars(exposure, charts.symbol_scale(
+            symbols, exposure.symbol.tolist())), width="stretch")
+    with right:
+        st.caption("Net market value per instrument: long to the right, short to the left. "
+                   "Instruments with no position are left out.")
+    table(exposure, labels=risk_report.LABELS)
+    st.caption("Net quantity in contracts or shares; its limit applies to the desk's net "
+               "position in each instrument.")
+
+    st.subheader("Alert log")
+    alerts = r.stored["alerts"]
+    table(r.sheets["Alerts by check"], labels=risk_report.LABELS)
+    left, mid, right = st.columns(3)
+    stages = sorted(alerts.stage.unique())
+    checks = sorted(alerts.check_name.unique())
+    actions = sorted(alerts.action.unique())
+    pick_stage = left.multiselect("Stage", stages, default=stages, key="risk_stages")
+    pick_check = mid.multiselect("Check", checks, default=checks, key="risk_checks")
+    pick_action = right.multiselect("Action", actions, default=actions, key="risk_actions")
+    log = rv.alert_log(alerts, pick_stage, pick_check, pick_action)
+    columns = ["at_utc", "stage", "check_name", "entity", "value", "limit_value",
+               "utilization", "action", "detail"]
+    table(log[columns], height=380, labels=risk_report.LABELS,
+          stale=log.action.isin(rv.FLAGGED).to_numpy())
+    st.caption(f"{len(log):,} of {len(alerts):,} alerts, latest first. Shaded: breaches and "
+               "rejections. Pre-trade checks replay each order in arrival order, using only "
+               "fills before it; end-of-day checks run after the US close.")
+
+    st.subheader("Rejected at entry")
+    rejected = r.sheets["Rejected orders"]
+    if rejected.empty:
+        st.caption("None.")
+    else:
+        shown = rv.alert_log(rejected, stages, checks, actions)
+        table(shown[["at_utc", "entity", "check_name", "value", "limit_value", "detail"]],
+              labels=risk_report.LABELS)
+        st.caption("Each was entered wrong on purpose by the simulation. The Trades tab's "
+                   "trade lookup shows its audit trail.")
+
+    st.subheader("Positions")
+    days = sorted(r.stored["positions"].date.unique(), reverse=True)
+    day = st.selectbox("At the close of", days, key="risk_day")
+    table(rv.positions_on(r, day), height=320, labels=risk_report.LABELS)
+    st.caption("Per account and position: a futures contract or an ETF. Futures are held to "
+               "their last trading day and closed at its close.")
+    with st.expander("Limits"):
+        table(rv.limits_shown(r), labels=risk_report.LABELS)
+    st.download_button(
+        "Download the risk workbook", risk_workbook(str(path), path.stat().st_mtime),
+        file_name=f"risk_{h['date']}.xlsx", icon=":material/download:",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
 def breaks(desk: dk.Desk | None, path: Path) -> None:
     st.warning(SIMULATED + " Errors were injected into the counterparty files on purpose.",
                icon=":material/science:")
@@ -487,15 +793,21 @@ def main() -> None:
     st.title("Commodities research platform")
     st.caption(f"US crude and natural gas. Data {'as of ' + str(as_of) if as_of else 'latest'}"
                f"; newest stored date {latest}.")
-    desk = desk_snapshot(str(path), path.stat().st_mtime)
-    tab_markets, tab_fundamentals, tab_trades, tab_breaks, tab_quality = st.tabs(
-        ["Markets", "Fundamentals", "Trades", "Breaks", "Data quality"])
+    modified = path.stat().st_mtime
+    desk = desk_snapshot(str(path), modified)
+    (tab_markets, tab_fundamentals, tab_trades, tab_execution, tab_risk, tab_breaks,
+     tab_quality) = st.tabs(["Markets", "Fundamentals", "Trades", "Execution", "Risk",
+                             "Breaks", "Data quality"])
     with tab_markets:
         markets(snap, catalog)
     with tab_fundamentals:
         fundamentals(snap, catalog)
     with tab_trades:
         trades(desk, catalog)
+    with tab_execution:
+        execution(execution_snapshot(str(path), modified), path, catalog)
+    with tab_risk:
+        risk(risk_snapshot(str(path), modified), desk, path, catalog)
     with tab_breaks:
         breaks(desk, path)
     with tab_quality:

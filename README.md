@@ -20,8 +20,8 @@ simulated in the database, the command output and this README.
 | Dashboard Trades and Breaks tabs (simulated) | Done |
 | Execution quality (simulated orders, real prices) | Done |
 | Risk: positions, VaR, pre-trade and end-of-day limits (simulated) | Done |
-| Dashboard views for execution and risk | Next |
-| Equity-linked energy model and options view | Planned |
+| Dashboard Execution and Risk tabs (simulated) | Done |
+| Equity-linked energy model and options view | Next |
 | Signal backtesting, third commodity | Planned |
 
 ## Quick start
@@ -147,6 +147,22 @@ store as the command line, through a read-only connection.
   confirmation or with a failed settlement. Traded value by week and instrument, orders
   and allocations by lifecycle state, and the blotter, filtered by instrument, status and
   account. A trade lookup shows any order with its full audit trail in time order.
+- **Execution (simulated).** Filled notional and costs against arrival, interval VWAP
+  and shortfall, the share of orders that beat VWAP, and the outlier count. Costs by order
+  type, instrument, broker, trader or order size, as a chart and a table. Each order's cost
+  against its size relative to ADV, outliers ringed, and each instrument's volume by hour.
+  The liquidity table, the outliers, and every order's costs, filtered by instrument and
+  order type. Picking an order draws its day: the hourly bars, its fills, and the arrival,
+  limit, interval VWAP and average prices, in exchange local time. The same workbook as
+  `cplat execution` to download.
+- **Risk (simulated).** Gross and net exposure, VaR against its limit, cumulative P&L
+  with 60-day trends, limit breaches and rejected orders. VaR and expected shortfall
+  against the limit and warning level, cumulative P&L and drawdown, and the VaR backtest
+  with the days a loss went beyond VaR in red. Exposure per instrument at the last close
+  against its net position limit. The alert log, filtered by stage, check and action, with
+  breaches and rejections shaded, and the orders rejected at entry. Positions per account
+  at any close, the limits, and the same workbook as `cplat risk` to download. Limits are
+  read from the risk run, so the tab judges a run by the limits it was checked against.
 - **Breaks (simulated).** Open breaks, those open over five days, the first-recon clean
   rate against each source, and open exceptions. Open items by day and breaks raised by
   category. Open items oldest first, shaded once stale. Picking any break shows its
@@ -159,8 +175,11 @@ store as the command line, through a read-only connection.
   date, using the same `as_of` rules as the command line. The other tabs always show the
   current state.
 
-The Trades and Breaks tabs carry a "Simulated" banner, and say how to create the data
-(`cplat simulate`, then `cplat reconcile`) when the store has none.
+The Trades, Execution, Risk and Breaks tabs carry a "Simulated" banner, and say how to
+create the data (`cplat simulate`, then `cplat reconcile` or `cplat risk`) when the store
+has none.
+
+![Risk tab](docs/dashboard-risk.png)
 
 ![Breaks tab](docs/dashboard-breaks.png)
 
@@ -172,17 +191,27 @@ The Trades and Breaks tabs carry a "Simulated" banner, and say how to create the
   renders, the as-of view hides later data, and an empty store offers a download and
   writes nothing until asked. On a simulated and reconciled store, the blotter follows
   its filters and picking an order or a break renders its detail; before
-  reconciliation, the Breaks tab says what to run.
+  reconciliation, the Breaks tab says what to run. The Execution and Risk tabs follow
+  their controls, including an order that never filled, and before a risk run the Risk
+  tab says what to run.
 - The desk views agree with their sources: weekly traded value sums to the blotter's
   notional, open items by day end at the stored open count, category counts add up to
   the breaks raised, and a corrected price break shows the wrong record and then its
   correction.
+- The execution and risk views agree with their workbooks: group costs, outliers and the
+  VaR backtest's exception days match `cplat execution` and `cplat risk`, positions on any
+  day add up to that day's net value, and the rejected count is of orders, not alerts,
+  since one order can fail two checks. An order's day is drawn in the exchange's own
+  hours. A risk run made under different limits is shown against those limits, not the
+  current config.
 - The volatility chart's last point equals the price summary's 20-day volatility. The
   growth chart starts at 100 and carries a level across another market's holiday. Number
   formats and colours have their own tests.
 - Each test was checked by breaking the code it covers: nine planted bugs in the first
   three tabs, all caught, and 21 in the Trades and Breaks code, of which 20 were caught.
   The other cannot change a result: it alters a number format that prices never reach.
+  All 18 in the Execution and Risk code were caught, after adding tests for four that
+  first got through.
 - The rendered page was screenshotted and reviewed in a browser, and the browser console
   logged no errors.
 
@@ -465,8 +494,8 @@ src/commodity_platform/
   rolls.py                     futures last trading days
   prices.py                    returns, volatility, correlation, spreads
   reports.py                   terminal tables and Excel export
-  dashboard/                   Streamlit page (app.py), its data (data.py, desk.py),
-                               charts and tables
+  dashboard/                   Streamlit page (app.py), its data (data.py, desk.py,
+                               tca_view.py, risk_view.py), charts and tables
   trading/                     simulated desk: contracts, lifecycle ledger, simulator,
                                counterparty files, blotter views
   recon/                       reconciliation engine, daily run, engine check, report

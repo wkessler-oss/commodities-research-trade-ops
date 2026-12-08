@@ -33,7 +33,7 @@ LABELS = {
     "client_ref": "Our ref, as quoted", "amount": "Cash amount",
     "settle_status": "Settlement status", "multiplier": "Multiplier",
     "signed_quantity": "Signed quantity", "first_fill_utc": "First fill (UTC)",
-    "last_fill_utc": "Last fill (UTC)",
+    "last_fill_utc": "Last fill (UTC)", "exec_id": "Fill", "exec_utc": "At (UTC)",
     # prices
     "symbol": "Symbol", "name": "Name", "date": "Date", "close": "Close", "unit": "Unit",
     "ret_1d": "1d", "ret_1w": "1w", "ret_1m": "1m", "ret_3m": "3m", "ret_1y": "1y",
@@ -69,11 +69,17 @@ SIGNED = {
 # Prices keep their quoted precision rather than being rounded by size.
 PRICES = {"close", "low_52w", "high_52w"}
 # Average and arrival prices of simulated trades: four decimals, as brokers confirm them.
-TRADE_PRICES = {"price", "avg_price", "arrival_price", "limit_price"}
+TRADE_PRICES = {"price", "avg_price", "arrival_price", "limit_price", "interval_vwap",
+                "day_vwap", "interval_low", "interval_high", "mark"}
 PERCENTS = {"fill_rate", "clean_first_time", "trades_with_break", "first_recon_break_rate",
-            "share"}
-WHOLE = {"quantity", "filled", "signed_quantity", "oldest_open", "multiplier"}
+            "share", "beat_vwap", "utilization", "var_use", "share_of_gross", "net_use"}
+# Shares of market volume are often well under 1%, so they keep two decimals.
+SMALL_PERCENTS = {"participation", "pct_adv", "median_pct_adv", "max_pct_adv",
+                  "median_participation", "max_participation"}
+WHOLE = {"quantity", "filled", "signed_quantity", "oldest_open", "multiplier",
+         "net_quantity", "net_limit", "median_order", "bars", "minutes"}
 ONE_DECIMAL = {"median_days_to_resolve", "avg_open_breaks", "breaks_per_100"}
+TWO_DECIMALS = {"range_position", "kupiec_p", "score"}
 STALE = "rgba(236, 70, 71, 0.16)"
 EMPTY = "–"
 STAMP = re.compile(r"^(\d{4}-\d\d-\d\d)T(\d\d:\d\d)(:\d\d)?Z?$")
@@ -93,6 +99,14 @@ def number_format(field: str, scale: np.ndarray, integer: bool = False,
     sign = "+" if signed else ""
     if reports.is_percent(field) or field in PERCENTS:
         return f"{{:{sign}.1%}}"
+    if field in SMALL_PERCENTS:
+        return "{:.2%}"
+    if field == "hourly_range_bps":     # a range has no sign
+        return "{:,.1f}"
+    if field.endswith("_bps"):          # costs in basis points: the sign is the point
+        return "{:+,.1f}"
+    if field in TWO_DECIMALS:
+        return "{:,.2f}"
     if field in WHOLE:
         return f"{{:{sign},.0f}}"
     if field in ONE_DECIMAL:
@@ -111,23 +125,25 @@ def number_format(field: str, scale: np.ndarray, integer: bool = False,
 
 
 def styled(frame: pd.DataFrame, rows_are_fields: bool = False,
-           scale_by_row: bool = False) -> Styler:
+           scale_by_row: bool = False, labels: dict[str, str] | None = None) -> Styler:
     """Label, sign and round a table for display.
 
     rows_are_fields: a transposed table whose rows are the measures (a balance sheet).
     scale_by_row: rows hold different units, so each row picks its own decimals.
+    labels: column labels for this table, over the shared ones (a workbook's own).
     """
+    names_for = LABELS if labels is None else {**LABELS, **labels}
     frame = frame.copy()
     fields = [str(r) for r in frame.index]
     if rows_are_fields:
-        frame.index = pd.Index([LABELS.get(f, f) for f in fields], name=frame.index.name)
+        frame.index = pd.Index([names_for.get(f, f) for f in fields], name=frame.index.name)
         scale_by_row = True
     if frame.index.name:
         frame = frame.reset_index()
     else:
         frame = frame.reset_index(drop=True)
     names = [str(c) for c in frame.columns]
-    frame.columns = [LABELS.get(c, c) for c in names]
+    frame.columns = [names_for.get(c, c) for c in names]
     numeric = [i for i, c in enumerate(frame.columns)
                if pd.api.types.is_numeric_dtype(frame.iloc[:, i])]
     for i, _ in enumerate(frame.columns):
@@ -172,9 +188,10 @@ def highlight(styler: Styler, rows, colour: str = STALE) -> Styler:
         lambda r: [f"background-color: {colour}" if flags[r.name] else ""] * len(r), axis=1)
 
 
-def card(row: pd.Series) -> pd.DataFrame:
+def card(row: pd.Series, labels: dict[str, str] | None = None) -> pd.DataFrame:
     """One record as label/value pairs, formatted as text, with empty fields left out.
     Streamlit shows a missing number as "None", so a single record reads better this way."""
+    names_for = LABELS if labels is None else {**LABELS, **labels}
     items = []
     for field, value in row.items():
         if value is None or value == "" or (isinstance(value, float) and np.isnan(value)):
@@ -186,5 +203,5 @@ def card(row: pd.Series) -> pd.DataFrame:
             text = number_format(field, np.array([float(value)]), integer=whole).format(value)
         else:
             text = STAMP.sub(r"\1 \2", str(value))
-        items.append((LABELS.get(field, field), text))
+        items.append((names_for.get(field, field), text))
     return pd.DataFrame(items, columns=["Item", "Value"])

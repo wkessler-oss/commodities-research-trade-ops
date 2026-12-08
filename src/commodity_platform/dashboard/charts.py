@@ -157,3 +157,147 @@ def category_bars(counts: pd.DataFrame, scale: alt.Scale) -> alt.Chart:
                  alt.Tooltip("source:N", title="Source"),
                  alt.Tooltip("raised:Q", title="Raised")],
     ).properties(height=alt.Step(24))
+
+
+def _zero_rule() -> alt.Chart:
+    return alt.Chart(pd.DataFrame({"z": [0]})).mark_rule(color=MUTED).encode(x="z:Q")
+
+
+def grouped_bars(long: pd.DataFrame, order: list[str], scale: alt.Scale,
+                 title: str) -> alt.LayerChart:
+    """Horizontal bars per group, one per benchmark, around zero."""
+    bars = alt.Chart(long).mark_bar(stroke="white", strokeWidth=1).encode(
+        y=alt.Y("group:N", sort=order, title=None, axis=alt.Axis(labelLimit=200)),
+        yOffset=alt.YOffset("benchmark:N", sort=scale.domain),
+        x=alt.X("bps:Q", title=title),
+        color=alt.Color("benchmark:N", title=None, scale=scale, legend=LEGEND),
+        tooltip=[alt.Tooltip("group:N", title="Group"),
+                 alt.Tooltip("benchmark:N", title="Benchmark"),
+                 alt.Tooltip("bps:Q", format="+.1f", title="bps")],
+    )
+    return alt.layer(bars, _zero_rule()).properties(height=alt.Step(14))
+
+
+def cost_scatter(frame: pd.DataFrame, scale: alt.Scale) -> alt.LayerChart:
+    """Each filled order: its cost against interval VWAP by its size against ADV, log
+    scale. Outliers carry a dark ring."""
+    base = alt.Chart(frame).encode(
+        x=alt.X("pct_adv:Q", title="Order size, share of 20-day ADV",
+                scale=alt.Scale(type="log"),
+                axis=alt.Axis(format=".3~%", values=[1e-5, 1e-4, 1e-3, 1e-2, 1e-1])),
+        y=alt.Y("interval_vwap_bps:Q", title="Cost vs interval VWAP, bps"),
+        tooltip=[alt.Tooltip("order_id:N", title="Order"),
+                 alt.Tooltip("symbol:N", title="Instrument"),
+                 alt.Tooltip("side:N", title="Side"),
+                 alt.Tooltip("order_type:N", title="Type"),
+                 alt.Tooltip("interval_vwap_bps:Q", format="+.1f", title="vs interval VWAP"),
+                 alt.Tooltip("pct_adv:Q", format=".2%", title="Order / ADV"),
+                 alt.Tooltip("participation:Q", format=".2%", title="Participation"),
+                 alt.Tooltip("notional:Q", format="$,.0f", title="Filled notional"),
+                 alt.Tooltip("outlier:N", title="Outlier")],
+    )
+    points = base.mark_circle(size=64, opacity=0.8, stroke="white", strokeWidth=1).encode(
+        color=alt.Color("symbol:N", title=None, scale=scale, legend=LEGEND))
+    rings = base.transform_filter("datum.outlier").mark_circle(
+        size=200, fill=None, stroke="#191919", strokeWidth=1.5)
+    zero = alt.Chart(pd.DataFrame({"z": [0]})).mark_rule(color=MUTED).encode(y="z:Q")
+    return alt.layer(zero, points, rings).properties(height=HEIGHT)
+
+
+def profile(frame: pd.DataFrame, scale: alt.Scale) -> alt.LayerChart:
+    """Share of volume by hour of the session, one line per instrument."""
+    long = frame.reset_index().melt("hour", var_name="series", value_name="share").dropna()
+    base = alt.Chart(long).encode(
+        x=alt.X("hour:O", title="Hour starting, exchange local time",
+                axis=alt.Axis(labelAngle=0)),
+        y=alt.Y("share:Q", title="Share of the day's volume", axis=alt.Axis(format=".0%")),
+        color=alt.Color("series:N", title=None, scale=scale, legend=LEGEND),
+    )
+    line = base.mark_line(strokeWidth=2)
+    dots = base.mark_circle(size=64, stroke="white", strokeWidth=1).encode(
+        tooltip=[alt.Tooltip("series:N", title="Instrument"),
+                 alt.Tooltip("hour:O", title="Hour"),
+                 alt.Tooltip("share:Q", format=".1%", title="Share of volume")])
+    return alt.layer(line, dots).properties(height=HEIGHT)
+
+
+def order_day(day) -> alt.LayerChart:
+    """An order's day, in exchange local time: each hourly bar's high-low range, the fills
+    (black dots), and the prices the order is judged against. Its working hours are
+    shaded. `day` is a tca_view.OrderDay."""
+    bars = day.bars.assign(mid=day.bars.start + (day.bars.end - day.bars.start) / 2)
+    scale = named_scale(day.levels.level.tolist())
+    x_axis = alt.X("t:T", title=None, axis=alt.Axis(format="%H:%M", labelAngle=0))
+    window = alt.Chart(pd.DataFrame({"t": [day.start], "t2": [max(day.end, day.start)]})
+                       ).mark_rect(color=BAND, opacity=0.35).encode(x=x_axis, x2="t2:T")
+    ranges = alt.Chart(bars.rename(columns={"mid": "t"})).mark_rule(
+        color=MUTED, strokeWidth=6).encode(
+        x="t:T", y=alt.Y("low:Q", title="Price", scale=alt.Scale(zero=False)), y2="high:Q",
+        tooltip=[alt.Tooltip("start:T", format="%H:%M", title="Bar from"),
+                 alt.Tooltip("high:Q", format=",.4f", title="High"),
+                 alt.Tooltip("low:Q", format=",.4f", title="Low"),
+                 alt.Tooltip("close:Q", format=",.4f", title="Close"),
+                 alt.Tooltip("volume:Q", format=",.0f", title="Volume")])
+    rules = alt.Chart(day.levels).mark_rule(strokeWidth=2, strokeDash=[5, 4]).encode(
+        y="price:Q", color=alt.Color("level:N", title=None, scale=scale, legend=LEGEND),
+        tooltip=[alt.Tooltip("level:N", title="Level"),
+                 alt.Tooltip("price:Q", format=",.4f", title="Price")])
+    dots = alt.Chart(day.fills.rename(columns={"at": "t"})).mark_circle(
+        size=90, color="#191919", stroke="white", strokeWidth=1.5, opacity=1).encode(
+        x="t:T", y="price:Q",
+        tooltip=[alt.Tooltip("exec_id:N", title="Fill"),
+                 alt.Tooltip("t:T", format="%H:%M:%S", title="At"),
+                 alt.Tooltip("quantity:Q", format=",.0f", title="Quantity"),
+                 alt.Tooltip("price:Q", format=",.4f", title="Price")])
+    return alt.layer(window, ranges, rules, dots).properties(height=HEIGHT)
+
+
+def lines_with_limit(wide: pd.DataFrame, title: str, fmt: str, scale: alt.Scale,
+                     limit: float, warn: float) -> alt.LayerChart:
+    """Lines against dashed rules at a limit (red) and its warning level (grey)."""
+    rules = alt.Chart(pd.DataFrame({"value": [warn, limit], "line": ["Warn", "Limit"]})
+                      ).mark_rule(strokeDash=[5, 4], strokeWidth=1.5).encode(
+        y="value:Q",
+        color=alt.Color("line:N", legend=None,
+                        scale=alt.Scale(domain=["Warn", "Limit"], range=[MUTED, NEGATIVE])),
+        tooltip=[alt.Tooltip("line:N", title="Line"),
+                 alt.Tooltip("value:Q", format=fmt, title=title)])
+    chart = lines(wide, title, fmt, scale, zero=True, axis_fmt="$,.2s")
+    return alt.layer(chart, rules).resolve_scale(color="independent")
+
+
+def backtest(frame: pd.DataFrame) -> alt.LayerChart:
+    """Daily P&L on held positions as bars, the previous close's VaR as a loss line below
+    zero, and the days the loss went beyond it in red."""
+    data = frame.rename_axis("date").reset_index().assign(
+        neg_var=lambda f: -f["var"],
+        kind=lambda f: f.exception.map({True: "Loss beyond VaR", False: "Daily P&L"}))
+    kinds = alt.Scale(domain=["Daily P&L", "Loss beyond VaR", "VaR 99% (previous close)"],
+                      range=[SERIES[0], NEGATIVE, MUTED])
+    tooltip = [alt.Tooltip("date:T", title="Date"),
+               alt.Tooltip("pnl:Q", format="$,.0f", title="P&L on held positions"),
+               alt.Tooltip("var:Q", format="$,.0f", title="VaR at the previous close")]
+    bars = alt.Chart(data).mark_bar().encode(
+        x=alt.X("date:T", axis=alt.Axis(format="%b %Y", tickCount="month", title=None)),
+        y=alt.Y("pnl:Q", title="USD", axis=alt.Axis(format="$,.2s")),
+        color=alt.Color("kind:N", title=None, scale=kinds, legend=LEGEND),
+        tooltip=tooltip)
+    line = alt.Chart(data.assign(kind="VaR 99% (previous close)")).mark_line(
+        strokeWidth=2, interpolate="step-after").encode(
+        x="date:T", y="neg_var:Q", color=alt.Color("kind:N", scale=kinds), tooltip=tooltip)
+    return alt.layer(bars, line).properties(height=HEIGHT)
+
+
+def exposure_bars(frame: pd.DataFrame, scale: alt.Scale) -> alt.LayerChart:
+    """Net market value per instrument at a close: long to the right, short to the left."""
+    order = frame.symbol.tolist()
+    bars = alt.Chart(frame).mark_bar().encode(
+        y=alt.Y("symbol:N", sort=order, title=None),
+        x=alt.X("net_value:Q", title="Net market value, USD", axis=alt.Axis(format="$,.2s")),
+        color=alt.Color("symbol:N", scale=scale, legend=None),
+        tooltip=[alt.Tooltip("symbol:N", title="Instrument"),
+                 alt.Tooltip("net_quantity:Q", format=",.0f", title="Net quantity"),
+                 alt.Tooltip("net_value:Q", format="$,.0f", title="Net value"),
+                 alt.Tooltip("gross_value:Q", format="$,.0f", title="Gross value"),
+                 alt.Tooltip("net_use:Q", format=".0%", title="Use of net limit")])
+    return alt.layer(bars, _zero_rule()).properties(height=alt.Step(28))
