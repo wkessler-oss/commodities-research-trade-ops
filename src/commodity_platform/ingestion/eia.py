@@ -3,17 +3,49 @@
 from __future__ import annotations
 
 import calendar
-from datetime import date
+import io
+from datetime import date, datetime
 
 import requests
 import xlrd
+from openpyxl import load_workbook
 
 from ..config import Series
 from .http import get
 
 URL = "https://www.eia.gov/dnav/{area}/hist_xls/{series_id}{freq}.xls"
-# Weekly workbooks hold many series per sheet, side by side.
-WORKBOOK_URL = "https://ir.eia.gov/wpsr/{workbook}.xls"
+# Weekly workbooks hold many series per sheet, side by side. In December 2026 EIA
+# replaced psw01.xls with psw01.2.xlsx (same layout); the old address is refused.
+WORKBOOK_URL = "https://ir.eia.gov/wpsr/{workbook}.2.xlsx"
+
+
+class _XlsxSheet:
+    """An openpyxl sheet behind the few xlrd calls the parser makes."""
+
+    def __init__(self, sheet):
+        self.name = sheet.title
+        self._rows = [list(r) for r in sheet.iter_rows(values_only=True)]
+        self.nrows = len(self._rows)
+        self.ncols = max((len(r) for r in self._rows), default=0)
+
+    def cell_value(self, row, col):
+        values = self._rows[row]
+        value = values[col] if col < len(values) else None
+        return "" if value is None else value
+
+
+class _XlsxBook:
+    datemode = 0
+
+    def __init__(self, content: bytes):
+        book = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+        self._sheets = [_XlsxSheet(s) for s in book.worksheets]
+
+    def sheets(self):
+        return self._sheets
+
+    def sheet_by_name(self, name):
+        return next(s for s in self._sheets if s.name == name)
 
 
 def fetch(session: requests.Session, series: Series) -> bytes:
@@ -51,14 +83,17 @@ def locate(book, series: Series):
 
 def parse(content: bytes, series: Series, start: date) -> list[dict]:
     """Return rows of {period_end, value}, after checking the file is what we asked for."""
-    book = xlrd.open_workbook(file_contents=content)
+    # .xlsx files are zip archives; EIA's history files are still the older .xls.
+    book = (_XlsxBook(content) if content[:2] == b"PK"
+            else xlrd.open_workbook(file_contents=content))
     return parse_book(book, series, start)
 
 
 def parse_book(book, series: Series, start: date) -> list[dict]:
     sheet, col = locate(book, series)
     header = str(sheet.cell_value(2, col)).strip()
-    if not header.endswith(f"({series.unit_text})"):
+    # The .xlsx workbooks write units in lower case: "(thousand barrels per day)".
+    if not header.lower().endswith(f"({series.unit_text})".lower()):
         raise ValueError(f"{series.series_id}: expected unit {series.unit_text!r} in {header!r}")
 
     rows: dict[str, dict] = {}
@@ -66,7 +101,8 @@ def parse_book(book, series: Series, start: date) -> list[dict]:
         raw_date, value = sheet.cell_value(i, 0), sheet.cell_value(i, col)
         if raw_date == "" or value == "":
             continue
-        period = xlrd.xldate_as_datetime(raw_date, book.datemode).date()
+        period = (raw_date.date() if isinstance(raw_date, datetime)
+                  else xlrd.xldate_as_datetime(raw_date, book.datemode).date())
         if series.frequency == "monthly":
             # Files date months mid-month; store the period end.
             last = calendar.monthrange(period.year, period.month)[1]

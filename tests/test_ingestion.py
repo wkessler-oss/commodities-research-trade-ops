@@ -1,3 +1,4 @@
+import io
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -203,4 +204,26 @@ def test_workbook_url(all_series):
 
     session = Session()
     eia.fetch(session, all_series["WCRAUUS2"])
-    assert session.url == "https://ir.eia.gov/wpsr/psw01.xls"
+    assert session.url == "https://ir.eia.gov/wpsr/psw01.2.xlsx"
+
+
+def test_xlsx_workbook_is_read_like_xls(all_series, tmp_path):
+    """EIA's .xlsx weekly workbook: real dates in column A, units in lower case."""
+    from openpyxl import Workbook
+
+    book = Workbook()
+    book.active.title = "Contents"
+    for name, prefix in (("Data 2", "Weekly"), ("Data 3", "4-Week Avg")):
+        sheet = book.create_sheet(name)
+        sheet.append(["Back to Contents", "Data 2: Supply"])
+        sheet.append(["Sourcekey", "WCRAUUS2"])
+        sheet.append(["Date", f"{prefix} U.S. Unaccounted for Crude Oil  (thousand barrels "
+                              "per day)"])
+        sheet.append([datetime(2026, 11, 20), -600])
+        sheet.append([datetime(2026, 11, 27), None])          # not yet published
+        sheet.append([datetime(2026, 12, 4), 749.5])
+    buffer = io.BytesIO()
+    book.save(buffer)
+    rows = eia.parse(buffer.getvalue(), all_series["WCRAUUS2"], START)
+    assert rows == [{"period_end": "2026-11-20", "value": -600.0},
+                    {"period_end": "2026-12-04", "value": 749.5}]
