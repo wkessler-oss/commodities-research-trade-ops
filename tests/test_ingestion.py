@@ -132,7 +132,11 @@ def test_one_failed_source_does_not_block_the_rest(conn):
 
 def test_every_catalog_entry_gets_a_job(catalog):
     made = {(d.table, e) for d, e, _ in runner.jobs(catalog, None, datetime.now(UTC))}
-    assert len(made) == len(catalog.series) + 2 * len(catalog.instruments)
+    assert len(made) == (len(catalog.series) + 2 * len(catalog.instruments)
+                         + 2 * len(catalog.companies))
+    # Each company: its SEC filings and its share prices.
+    assert {(t, e) for t, e in made if t in ("sec_facts", "equity_bars")} == {
+        (t, c.ticker) for c in catalog.companies for t in ("sec_facts", "equity_bars")}
 
 
 # --- EIA weekly workbooks (many series per sheet) ---

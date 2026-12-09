@@ -44,6 +44,16 @@ HOURLY = Dataset(
     guard_truncation=False,
 )
 OBSERVATIONS = Dataset("observations", "series_id", "period_end", ("value",))
+# A fact is keyed by its filing, so a changed value under the same key is a revision.
+SEC_FACTS = Dataset(
+    "sec_facts", "ticker", "fact_key", ("val",),
+    untracked=("taxonomy", "tag", "unit", "period_start", "period_end", "form",
+               "fiscal_year", "fiscal_period", "accn", "filed"),
+)
+EQUITY_DAILY = Dataset(
+    "equity_bars", "ticker", "trade_date", ("open", "high", "low", "close", "volume"),
+    untracked=("adj_close",),
+)
 
 
 class TruncatedResponse(ValueError):
@@ -122,9 +132,11 @@ def init(conn: sqlite3.Connection, catalog: Catalog) -> None:
         )
 
 
-def _differs(old: float | None, new: float | None) -> bool:
+def _differs(old: float | str | None, new: float | str | None) -> bool:
     if old is None or new is None:
         return old is not new
+    if isinstance(old, str) or isinstance(new, str):
+        return old != new
     return abs(old - new) > REL_TOLERANCE * max(abs(old), abs(new), 1.0)
 
 

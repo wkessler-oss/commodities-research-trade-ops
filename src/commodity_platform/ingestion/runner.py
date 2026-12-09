@@ -10,8 +10,8 @@ from datetime import datetime
 import requests
 
 from .. import db
-from ..config import Catalog
-from . import eia, market
+from ..config import Catalog, Instrument
+from . import eia, market, sec
 from .http import make_session
 
 
@@ -41,6 +41,19 @@ def jobs(catalog: Catalog, session: requests.Session, now: datetime) -> Iterator
         yield db.HOURLY, i.symbol, lambda i=i: market.parse_hourly(
             market.fetch_hourly(session, i), i, now
         )
+    for c in catalog.companies:
+        yield db.SEC_FACTS, c.ticker, lambda c=c: sec.parse(sec.fetch(session, c), c)
+        shares = equity_instrument(c.ticker, c.name)
+        yield db.EQUITY_DAILY, c.ticker, lambda s=shares: market.parse_daily(
+            market.fetch_daily(session, s, start, now), s, start, now
+        )
+
+
+def equity_instrument(ticker: str, name: str) -> Instrument:
+    """A company's shares, described as the price source expects."""
+    return Instrument(symbol=ticker, source_symbol=ticker, name=f"{name} shares",
+                      asset_class="equity", commodity="equity", unit="USD/share",
+                      multiplier=1, tick=0.01)
 
 
 def run(conn: sqlite3.Connection, job_list: Iterator[Job] | list[Job]) -> Iterator[Result]:

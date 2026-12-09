@@ -53,6 +53,41 @@ CREATE TABLE IF NOT EXISTS observations (
     PRIMARY KEY (series_id, period_end)
 );
 
+-- Facts from SEC filings (XBRL company facts), one row per fact and filing: a later
+-- restatement of the same period is a new row, the original stays.
+CREATE TABLE IF NOT EXISTS sec_facts (
+    ticker TEXT NOT NULL,
+    fact_key TEXT NOT NULL,
+    val REAL NOT NULL,
+    taxonomy TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    period_start TEXT,
+    period_end TEXT NOT NULL,
+    form TEXT NOT NULL,
+    fiscal_year INTEGER,
+    fiscal_period TEXT,
+    accn TEXT NOT NULL,
+    filed TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (ticker, fact_key)
+);
+CREATE INDEX IF NOT EXISTS sec_facts_tag ON sec_facts (ticker, tag);
+
+-- Completed daily sessions of the modeled companies' shares.
+CREATE TABLE IF NOT EXISTS equity_bars (
+    ticker TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    open REAL, high REAL, low REAL,
+    close REAL NOT NULL,
+    adj_close REAL,
+    volume REAL,
+    first_seen_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (ticker, trade_date)
+);
+
 -- Append-only audit trail: what a stored number was before the source changed it.
 CREATE TABLE IF NOT EXISTS revisions (
     id INTEGER PRIMARY KEY,

@@ -1,8 +1,8 @@
 name: Data refresh
 
-# Downloads all data, runs the quality controls and builds the research workbook, then
-# rebuilds the simulated desk on the new prices, reconciles it, measures its execution and
-# runs its risk checks.
+# Downloads all data, runs the quality controls, builds the research workbook and the
+# company models, then rebuilds the simulated desk on the new prices, reconciles it,
+# measures its execution and runs its risk checks.
 # The job fails if a download fails or a control finds an error; GitHub's default
 # notifications email the failure. The database is carried between runs in the Actions cache, so
 # revisions are tracked from one run to the next.
@@ -24,6 +24,7 @@ on:
       - "src/commodity_platform/recon/**"
       - "src/commodity_platform/execution/**"
       - "src/commodity_platform/risk/**"
+      - "src/commodity_platform/equity/**"
       - "config/limits.toml"
       - "src/commodity_platform/workbook.py"
 
@@ -83,6 +84,12 @@ jobs:
         if: ${{ !cancelled() && steps.refresh.outcome != 'skipped' }}
         run: uv run cplat export --out research.xlsx
 
+      # Real data only: SEC filings and share prices.
+      - name: Company models
+        id: model
+        if: ${{ !cancelled() && steps.refresh.outcome != 'skipped' }}
+        run: uv run cplat model --out model.xlsx 2>&1 | tee model.log
+
       # Simulated trades, priced from the data just downloaded.
       - name: Simulated desk, reconciliation, execution quality and risk
         id: recon
@@ -99,10 +106,14 @@ jobs:
           {
             echo "## Data refresh"
             echo "Database restored from cache: ${{ steps.restore.outputs.cache-matched-key || 'no, first run' }}"
-            echo "Refresh: **${{ steps.refresh.outcome }}**, quality controls: **${{ steps.check.outcome }}**, reconciliation: **${{ steps.recon.outcome }}**"
+            echo "Refresh: **${{ steps.refresh.outcome }}**, quality controls: **${{ steps.check.outcome }}**, company models: **${{ steps.model.outcome }}**, reconciliation: **${{ steps.recon.outcome }}**"
             echo '### Quality controls'
             echo '```'
             cat check.log 2>/dev/null || echo "(not run)"
+            echo '```'
+            echo '### Company models'
+            echo '```'
+            cat model.log 2>/dev/null || echo "(not run)"
             echo '```'
             echo '### Simulated desk: reconciliation, execution quality and risk'
             echo '```'
@@ -126,7 +137,9 @@ jobs:
             recon.xlsx
             execution.xlsx
             risk.xlsx
+            model.xlsx
             refresh.log
+            model.log
             check.log
             recon.log
           if-no-files-found: warn

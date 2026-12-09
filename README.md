@@ -4,9 +4,9 @@
 [![Data refresh](https://github.com/wkessler-oss/commodities-research-trade-ops/actions/workflows/refresh.yml/badge.svg)](https://github.com/wkessler-oss/commodities-research-trade-ops/actions/workflows/refresh.yml)
 
 An end-to-end platform covering market data, fundamentals, price analytics, trade
-operations and research. Market and fundamental data are real. **Trades are simulated**:
-synthetic orders and operations events, priced from real market data, and labeled as
-simulated in the database, the command output and this README.
+operations and equity research. Market and fundamental data are real. **Trades are
+simulated**: synthetic orders and operations events, priced from real market data, and
+labeled as simulated in the database, the command output and this README.
 
 ## Status
 
@@ -21,7 +21,9 @@ simulated in the database, the command output and this README.
 | Execution quality (simulated orders, real prices) | Done |
 | Risk: positions, VaR, pre-trade and end-of-day limits (simulated) | Done |
 | Dashboard Execution and Risk tabs (simulated) | Done |
-| Equity-linked energy model and options view | Next |
+| Equity-linked model: SEC filings, driver model, market comparison | Done |
+| LNG exporter, thesis note and Research tab | Next |
+| Options view: implied volatility and skew around earnings | Planned |
 | Signal backtesting, third commodity | Planned |
 
 ## Quick start
@@ -432,6 +434,74 @@ reject the model.
 - A change to a simulated table's definition rebuilds the simulated tables on the next
   run, as happened here when orders gained the REJECTED state; real data is untouched.
 
+## Equity-linked energy model (real data)
+
+`equity/`, run by `cplat model`, which prints the results and writes
+`data/model_<date>.xlsx`. Two listed producers, one per benchmark: an oil producer priced
+off WTI and a gas producer priced off Henry Hub (`config/catalog.toml`, `[[companies]]`).
+Nothing here is simulated.
+
+- **Filings.** `cplat refresh` pulls each company's financial facts from its 10-K and
+  10-Q filings through the SEC's XBRL company-facts API, keeping only the tags the model
+  uses. Each filing's value is stored as its own row, so a restatement sits beside the
+  original; each year uses the latest 10-K that reports it. Share prices come from the
+  same daily source as the futures.
+- **Drivers.** From the latest full year: production; realization, which is sales per unit
+  over the benchmark's average front-month price that year and folds product mix, basis
+  and quality into one number; production tax as a share of sales; cash cost and
+  depletion per unit; interest, tax rate, capex and the minority share of profit. Hedging
+  gains that a company books inside revenue are taken out, so sales and EBITDA are at
+  market prices.
+- **Forecast.** One year at today's front-month price with production flat: sales,
+  EBITDA, earnings per share and free cash flow, and the same across a grid from 0.6 to
+  1.4 times today's price.
+- **Against the market.** P/E, free-cash-flow yield and EV/EBITDA at the share price.
+  The benchmark price at which free cash flow is zero, and at which it covers last year's
+  dividend. The benchmark price the share price implies if the company traded at its own
+  median EV/EBITDA over the last five year ends. And the stock's measured sensitivity to
+  the benchmark (a regression of daily returns over a year) beside the model's.
+
+On the stored data (share prices of 8 December, front months of 1 December):
+
+| | Oil producer (WTI $86.41) | Gas producer (Henry Hub $3.485) |
+|---|---|---|
+| Realization, 2025 | 61.8% of WTI per boe | 96.9% of Henry Hub per mcfe |
+| EPS / P/E | $25.20 / 7.2 | $2.61 / 19.3 |
+| Free-cash-flow yield | 16.8% | 6.1% |
+| Free cash flow breaks even at | $32.49 | $2.38 |
+| Benchmark implied by the share price at its median multiple | $78.33, 9% below today | $3.42, 2% below today |
+| Share move per 1% benchmark move: model / market | 1.63% / 0.41% | 1.95% / 0.18% |
+
+Both stocks price in less than today's front month, the oil producer markedly so. They
+also move far less with the front month than a permanent price change would justify,
+which is consistent with the market treating front-month moves as mostly temporary and
+pricing these companies off longer-dated prices. That gap is the starting point for the
+thesis note, the next step.
+
+**How it was checked**
+
+- **Units in the filings.** Production is tagged inconsistently, so every figure is
+  checked against the company's own sales: sales per unit must be a plausible share of
+  the benchmark. On the real filings this caught two kinds of error. The oil producer
+  tags barrels as thousands of barrels in every year from 2020 to 2025; each figure is
+  scaled back and reported. The gas producer's 2025 10-K gives production in two units
+  that disagree by a factor of a thousand; the one that fits is used. A figure is
+  rescaled only when exactly one power of a thousand fits, and is left out otherwise.
+- **Share price history.** The price source adjusts old closes for splits and spin-offs,
+  so a close times the shares reported then can be wrong. Each year is checked against
+  the public float the company reported in its own 10-K. Run over the full history, it
+  flags exactly the gas producer's 2016-2018 closes, adjusted for a 2018 spin-off. The
+  last five year ends, which the model uses, all pass.
+- **Backtest.** Each year's sales and EBITDA are predicted from the previous year's
+  drivers, given that year's actual price and production. The median EBITDA error is
+  11.9% for the oil producer and 21.1% for the gas producer, against 27.2% and 53.5% for
+  simply repeating last year's EBITDA.
+- Tests build a company-facts payload from known drivers, so the drivers must reproduce
+  the year they came from exactly, and every forecast, breakeven, multiple and implied
+  price is checked against the numbers that made it. Breaking the code on purpose in 26
+  places made the tests fail in all 26, after adding tests for eight that first got
+  through.
+
 ## Automation
 
 Two GitHub Actions workflows, in `.github/workflows/`.
@@ -439,9 +509,9 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 - **Tests** (`ci.yml`). On every push and pull request: locked install, `ruff`, and the
   full test suite on Python 3.11, 3.12 and 3.13. Tests use no network.
 - **Data refresh** (`refresh.yml`). Weekdays at 22:30 UTC, on demand, and when the
-  pipeline's code changes. It runs `refresh`, `check` and `export`, then `simulate`,
-  `reconcile`, `execution` and `risk` on the new prices. It writes the results to the run
-  summary, and keeps the four workbooks and the logs as a run artifact for 30 days. A failed
+  pipeline's code changes. It runs `refresh`, `check`, `export` and `model`, then
+  `simulate`, `reconcile`, `execution` and `risk` on the new prices. It writes the results to the run
+  summary, and keeps the five workbooks and the logs as a run artifact for 30 days. A failed
   download or a control error fails the run, and GitHub's default notifications email
   the failure. The database is carried between runs in the Actions cache, so revisions
   are tracked run to run.
@@ -476,6 +546,12 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 - A record with no reference and a wrong field matches no trade, so it shows as one trade
   missing and one unknown, not as a field break. Confirmations the simulation never sends
   are never chased, so they stay open to the end of the run.
+- The company model compares itself with the share price, not with analysts' consensus,
+  which is not freely available. It uses the front month in place of a futures curve,
+  holds production flat, and leaves out hedges. Realization is one number per company,
+  so a shift in product mix or regional basis shows up as model error.
+- The SEC's archive of full filings asks automated clients for a contact email, so the
+  model uses only the company-facts API, which has no product split (oil, gas, NGL).
 - The Actions cache is not permanent storage: GitHub evicts entries unused for 7 days,
   and turns off scheduled workflows in a repository with no activity for 60 days. Either
   way the next run downloads the full history again; only the revision log restarts.
@@ -501,6 +577,7 @@ src/commodity_platform/
   recon/                       reconciliation engine, daily run, engine check, report
   execution/                   execution quality: costs, liquidity, outliers, report
   risk/                        limits, pre-trade checks, positions and P&L, VaR, alerts
+  equity/                      company model: facts and data checks, drivers, report
   workbook.py                  formatted Excel output for the operations reports
   cli.py                       cplat command
 tests/

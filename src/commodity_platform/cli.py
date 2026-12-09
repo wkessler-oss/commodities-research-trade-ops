@@ -12,6 +12,8 @@ import pandas as pd
 
 from . import db, quality, reports
 from .config import ROOT, db_path, load_catalog
+from .equity import model as equity_model
+from .equity import report as equity_report
 from .execution import report as exec_report
 from .ingestion.runner import refresh
 from .recon import check as recon_check
@@ -227,6 +229,38 @@ def cmd_risk(conn, catalog, args) -> int:
     return 0
 
 
+def cmd_model(conn, catalog, args) -> int:
+    """Driver-based models of the listed producers, from their SEC filings."""
+    if not catalog.companies:
+        print("No companies in the catalog.")
+        return 1
+    try:
+        valuations = equity_model.run(conn, catalog)
+    except ValueError as exc:
+        print(exc)
+        return 1
+    sheets = equity_report.tables(valuations)
+    print("Company models from SEC filings and real prices. Forecast: one year at today's "
+          "front-month price, production flat.")
+    summary = sheets["Summary"]
+    shown = ["ticker", "benchmark", "benchmark_price", "share_price", "eps", "pe",
+             "fcf_yield", "ev_ebitda", "fcf_breakeven", "implied_benchmark",
+             "model_elasticity", "beta"]
+    print(f"\nAgainst the market\n{equity_report.for_terminal(summary[shown])}")
+    print(f"\nDrivers\n{equity_report.for_terminal(sheets['Drivers'])}")
+    test = sheets["Backtest"]
+    by = test.groupby("ticker")[["sales_error", "ebitda_error", "naive_ebitda_error"]]
+    print("\nBacktest: median absolute error, each year from the year before")
+    print(equity_report.for_terminal(by.agg(lambda e: e.abs().median()).reset_index()))
+    checks = sheets["Data checks"]
+    print(f"\nData checks: {len(checks)} corrections or exclusions (see the workbook)")
+    last = max(v.market["share_date"] for v in valuations)
+    path = args.out or ROOT / "data" / f"model_{last}.xlsx"
+    equity_report.to_excel(sheets, equity_report.notes(db.utcnow()), path)
+    print(f"wrote {path}")
+    return 0
+
+
 def cmd_dashboard(conn, catalog, args) -> int:
     """Start the Streamlit dashboard on the same store. Stops with Ctrl+C."""
     app = Path(__file__).with_name("dashboard") / "app.py"
@@ -244,6 +278,7 @@ COMMANDS = {
     "fundamentals": cmd_fundamentals, "prices": cmd_prices, "export": cmd_export,
     "dashboard": cmd_dashboard, "simulate": cmd_simulate, "blotter": cmd_blotter,
     "reconcile": cmd_reconcile, "execution": cmd_execution, "risk": cmd_risk,
+    "model": cmd_model,
 }
 
 
@@ -253,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--as-of", type=date.fromisoformat, metavar="YYYY-MM-DD",
                         help="use only data published by this date (analytics commands)")
     parser.add_argument("--out", type=Path,
-                        help="export, reconcile, execution, risk: workbook path")
+                        help="export, reconcile, execution, risk, model: workbook path")
     parser.add_argument("--port", type=int, help="dashboard: port to serve on")
     parser.add_argument("--seed", type=int, help="simulate: random seed (default 7)")
     args = parser.parse_args(argv)

@@ -405,3 +405,31 @@ name = "Henry Hub spot"
 unit = "USD/MMBtu"
 unit_text = "Dollars per Million Btu"
 release_lag_days = 9
+
+# --- Listed producers -----------------------------------------------------
+# Modeled from their SEC filings (XBRL company facts) by `cplat model`; share prices
+# from the same daily source as the instruments. Tags are US-GAAP names.
+# revenue: oil and gas sales. hedges_in_revenue: derivative gains reported inside
+# revenue, removed so sales are at market prices. capex: drilling and completion spend,
+# not acquisitions.
+
+[[companies]]
+ticker = "FANG"
+cik = 1539838
+name = "Diamondback Energy"
+benchmark = "CL"             # Permian oil producer: sales follow WTI
+unit = "boe"
+revenue = "ResultsOfOperationsRevenueFromOilAndGasProducingActivities"
+capex = "PaymentsToExploreAndDevelopOilAndGasProperties"
+impairments = ["ImpairmentOfOilAndGasProperties"]
+
+[[companies]]
+ticker = "EQT"
+cik = 33213
+name = "EQT"
+benchmark = "NG"             # Appalachian gas producer: sales follow Henry Hub
+unit = "mcfe"
+revenue = "Revenues"
+hedges_in_revenue = "DerivativeInstrumentsNotDesignatedAsHedgingInstrumentsGainLossNet"
+capex = "PaymentsToAcquirePropertyPlantAndEquipment"
+impairments = ["AssetImpairmentCharges"]   # includes oil and gas property impairments
