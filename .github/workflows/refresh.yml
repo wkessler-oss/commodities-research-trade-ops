@@ -45,6 +45,8 @@ jobs:
     timeout-minutes: 20
     env:
       COMMODITY_DB: data/platform.db
+      # Contact the SEC asks automated clients to send; empty if the secret is not set.
+      SEC_CONTACT: ${{ secrets.SEC_CONTACT }}
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2

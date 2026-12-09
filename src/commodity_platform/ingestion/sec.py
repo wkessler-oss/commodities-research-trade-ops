@@ -7,14 +7,28 @@ a later restatement of the same period sits beside the original instead of repla
 
 from __future__ import annotations
 
+import os
+
 import requests
 
 from ..config import Company
 from .http import TIMEOUT
 
 URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
-# The SEC asks automated clients to name themselves.
+# The SEC asks automated clients to name themselves, and its archive of full filings
+# also wants a contact email. The contact is read from the environment, never stored
+# in the code; without it, only the company-facts API is used.
 USER_AGENT = "commodities-research-platform"
+CONTACT_ENV = "SEC_CONTACT"
+
+
+def user_agent() -> str:
+    contact = os.environ.get(CONTACT_ENV, "").strip()
+    return f"{USER_AGENT} {contact}" if contact else USER_AGENT
+
+
+def has_contact() -> bool:
+    return bool(os.environ.get(CONTACT_ENV, "").strip())
 FORMS = {"10-K", "10-Q", "10-K/A", "10-Q/A"}
 BASE_TAGS = {
     "Revenues", "OperatingIncomeLoss", "DepreciationDepletionAndAmortization",
@@ -38,7 +52,7 @@ def tags(company: Company) -> set[str]:
 
 def fetch(session: requests.Session, company: Company) -> dict:
     response = session.get(URL.format(cik=company.cik), timeout=TIMEOUT,
-                           headers={"User-Agent": USER_AGENT})
+                           headers={"User-Agent": user_agent()})
     response.raise_for_status()
     return response.json()
 

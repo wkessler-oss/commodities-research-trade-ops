@@ -414,3 +414,11 @@ def test_catalog_companies(tmp_path):
     text.write_text(base.replace('unit = "mcfe"', 'unit = "tonnes"'))
     with pytest.raises(ValueError, match="production unit"):
         load_catalog(text)
+
+
+def test_the_sec_contact_comes_from_the_environment(monkeypatch):
+    monkeypatch.delenv(sec.CONTACT_ENV, raising=False)
+    assert sec.user_agent() == sec.USER_AGENT and not sec.has_contact()
+    monkeypatch.setenv(sec.CONTACT_ENV, "  someone@example.com ")
+    assert sec.user_agent() == f"{sec.USER_AGENT} someone@example.com"
+    assert sec.has_contact()
