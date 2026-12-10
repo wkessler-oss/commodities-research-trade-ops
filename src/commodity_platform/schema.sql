@@ -75,6 +75,25 @@ CREATE TABLE IF NOT EXISTS sec_facts (
 );
 CREATE INDEX IF NOT EXISTS sec_facts_tag ON sec_facts (ticker, tag);
 
+-- Full-year facts from the latest 10-K's own XBRL file with at most one dimension: the
+-- figures the company-facts API leaves out, such as sales and production by product.
+CREATE TABLE IF NOT EXISTS sec_filing_facts (
+    ticker TEXT NOT NULL,
+    fact_key TEXT NOT NULL,
+    val REAL NOT NULL,
+    tag TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    axis TEXT NOT NULL,
+    member TEXT NOT NULL,
+    period_start TEXT NOT NULL,
+    period_end TEXT NOT NULL,
+    accn TEXT NOT NULL,
+    filed TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (ticker, fact_key)
+);
+
 -- Completed daily sessions of the modeled companies' shares.
 CREATE TABLE IF NOT EXISTS equity_bars (
     ticker TEXT NOT NULL,

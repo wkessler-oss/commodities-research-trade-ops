@@ -301,3 +301,32 @@ def exposure_bars(frame: pd.DataFrame, scale: alt.Scale) -> alt.LayerChart:
                  alt.Tooltip("gross_value:Q", format="$,.0f", title="Gross value"),
                  alt.Tooltip("net_use:Q", format=".0%", title="Use of net limit")])
     return alt.layer(bars, _zero_rule()).properties(height=alt.Step(28))
+
+
+def price_curve(wide: pd.DataFrame, marks: pd.DataFrame, x_title: str, y_title: str,
+                fmt: str = "$,.2f", x_fmt: str = "$,.2f") -> alt.LayerChart:
+    """Lines against a benchmark price (not a date), with labelled vertical markers."""
+    long = wide.reset_index().melt("price", var_name="series", value_name="value")
+    names = list(wide.columns)
+    base = alt.Chart(long).encode(
+        x=alt.X("price:Q", title=x_title, axis=alt.Axis(format=x_fmt)),
+        y=alt.Y("value:Q", title=y_title, axis=alt.Axis(format=fmt)),
+        color=alt.Color("series:N", title=None, scale=named_scale(names), legend=LEGEND),
+        tooltip=[alt.Tooltip("price:Q", format=x_fmt, title=x_title),
+                 alt.Tooltip("series:N", title="Measure"),
+                 alt.Tooltip("value:Q", format=fmt, title=y_title)])
+    lines = base.mark_line(strokeWidth=2, point=alt.OverlayMarkDef(size=30))
+    zero = alt.Chart(pd.DataFrame({"z": [0]})).mark_rule(color=MUTED).encode(y="z:Q")
+    layers = [zero, lines]
+    if len(marks):
+        rules = alt.Chart(marks).mark_rule(color=MUTED, strokeDash=[5, 4]).encode(
+            x="price:Q", tooltip=[alt.Tooltip("marker:N", title="Marker"),
+                                  alt.Tooltip("price:Q", format=x_fmt, title=x_title)])
+        # One line of label per marker, stacked from the top, so close markers stay legible.
+        stacked = marks.reset_index(drop=True).assign(
+            row=lambda f: 10 + 14 * f.index.to_numpy())
+        labels = alt.Chart(stacked).mark_text(align="left", dx=4, fontSize=11,
+                                              color="#4a4a4a").encode(
+            x="price:Q", y=alt.Y("row:Q", scale=None, axis=None), text="marker:N")
+        layers += [rules, labels]
+    return alt.layer(*layers).properties(height=HEIGHT)

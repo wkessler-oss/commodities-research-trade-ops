@@ -22,8 +22,8 @@ labeled as simulated in the database, the command output and this README.
 | Risk: positions, VaR, pre-trade and end-of-day limits (simulated) | Done |
 | Dashboard Execution and Risk tabs (simulated) | Done |
 | Equity-linked model: SEC filings, driver model, market comparison | Done |
-| LNG exporter, thesis note and Research tab | Next |
-| Options view: implied volatility and skew around earnings | Planned |
+| LNG exporter, product split, research note and Research tab | Done |
+| Options view: implied volatility and skew around earnings | Next |
 | Signal backtesting, third commodity | Planned |
 
 ## Quick start
@@ -44,8 +44,15 @@ uv run cplat blotter        # lifecycle status, orders and latest simulated trad
 uv run cplat reconcile      # reconcile them to broker and custodian files; Excel report
 uv run cplat execution      # execution quality against real market data; Excel report
 uv run cplat risk           # positions, P&L, VaR and every limit alert; Excel report
+uv run cplat model          # company models from SEC filings; Excel report
 uv run pytest
 ```
+
+Optional: the SEC's archive of full filings asks automated clients for a contact. Set
+`SEC_CONTACT` (for example `export SEC_CONTACT="you@example.com"`) and `refresh` also
+downloads each company's latest 10-K, which splits sales and production by product.
+Without it, the company models use one realization per company. The scheduled workflow
+reads it from a repository secret of the same name.
 
 `refresh` and `check` exit non-zero on failure, so they can gate a scheduled job.
 `fundamentals`, `prices` and `export` take `--as-of YYYY-MM-DD` to use only data that
@@ -145,6 +152,12 @@ store as the command line, through a read-only connection.
 - **Fundamentals.** Headline stocks and production against the five-year average. Any
   headline series against its shaded five-year range. Weekly and monthly snapshot tables,
   the weekly crude balance with its reconciliation to EIA, and the monthly gas balance.
+- **Research.** The research note, then the three companies against the market. For any
+  one: P/E, free-cash-flow yield, the benchmark price its share price implies, and its
+  breakeven; earnings and cash flow per share across benchmark prices, with today's price,
+  the implied price and the breakeven marked; the model against reported EBITDA year by
+  year; the drivers, the split by product, past multiples, the data checks, and the same
+  workbook as `cplat model` to download.
 - **Trades (simulated).** Orders, fill rate, traded value, and trades awaiting
   confirmation or with a failed settlement. Traded value by week and instrument, orders
   and allocations by lifecycle state, and the blotter, filtered by instrument, status and
@@ -180,6 +193,8 @@ store as the command line, through a read-only connection.
 The Trades, Execution, Risk and Breaks tabs carry a "Simulated" banner, and say how to
 create the data (`cplat simulate`, then `cplat reconcile` or `cplat risk`) when the store
 has none.
+
+![Research tab](docs/dashboard-research.png)
 
 ![Risk tab](docs/dashboard-risk.png)
 
@@ -437,70 +452,80 @@ reject the model.
 ## Equity-linked energy model (real data)
 
 `equity/`, run by `cplat model`, which prints the results and writes
-`data/model_<date>.xlsx`. Two listed producers, one per benchmark: an oil producer priced
-off WTI and a gas producer priced off Henry Hub (`config/catalog.toml`, `[[companies]]`).
-Nothing here is simulated.
+`data/model_<date>.xlsx`. Three listed companies (`config/catalog.toml`,
+`[[companies]]`): an oil producer priced off WTI, a gas producer priced off Henry Hub,
+and an LNG exporter. Nothing here is simulated. The one-page
+[research note](docs/research-note.md) sets out a thesis and its risks from these
+results, and the dashboard's Research tab shows both.
 
 - **Filings.** `cplat refresh` pulls each company's financial facts from its 10-K and
   10-Q filings through the SEC's XBRL company-facts API, keeping only the tags the model
   uses. Each filing's value is stored as its own row, so a restatement sits beside the
-  original; each year uses the latest 10-K that reports it. Share prices come from the
-  same daily source as the futures.
-- **Drivers.** From the latest full year: production; realization, which is sales per unit
-  over the benchmark's average front-month price that year and folds product mix, basis
-  and quality into one number; production tax as a share of sales; cash cost and
-  depletion per unit; interest, tax rate, capex and the minority share of profit. Hedging
-  gains that a company books inside revenue are taken out, so sales and EBITDA are at
-  market prices.
+  original; each year uses the latest 10-K that reports it. With `SEC_CONTACT` set, it
+  also reads the latest 10-K's own XBRL file for what the API leaves out: sales and
+  production by product. Share prices come from the same daily source as the futures.
+- **Producers.** Drivers come from the latest full year: production, realization (sales
+  per unit over the benchmark's average price that year), production tax, cash cost and
+  depletion per unit, interest, tax rate, capex and the minority share of profit. Where
+  the 10-K splits sales by product, each product has its own realization against its own
+  benchmark: oil and NGL against WTI, gas against Henry Hub. Sales of other businesses,
+  such as a gas producer's pipelines, are kept out of the price-driven part, and hedging
+  gains booked inside revenue are removed.
+- **LNG exporter.** It does not tag the volumes it sells, so its sales and EBITDA are
+  fitted as straight lines against Henry Hub's annual average from 2020, after removing
+  the marks on its long-term gas supply contracts. The fit's R² is reported, and set
+  against how the stock actually moves with Henry Hub.
 - **Forecast.** One year at today's front-month price with production flat: sales,
-  EBITDA, earnings per share and free cash flow, and the same across a grid from 0.6 to
-  1.4 times today's price.
+  EBITDA, earnings per share and free cash flow, and the same across a range of prices.
 - **Against the market.** P/E, free-cash-flow yield and EV/EBITDA at the share price.
   The benchmark price at which free cash flow is zero, and at which it covers last year's
   dividend. The benchmark price the share price implies if the company traded at its own
   median EV/EBITDA over the last five year ends. And the stock's measured sensitivity to
   the benchmark (a regression of daily returns over a year) beside the model's.
 
-On the stored data (share prices of 8 December, front months of 1 December):
+On the stored data (share prices and front months of 8 December):
 
-| | Oil producer (WTI $86.41) | Gas producer (Henry Hub $3.485) |
-|---|---|---|
-| Realization, 2025 | 61.8% of WTI per boe | 96.9% of Henry Hub per mcfe |
-| EPS / P/E | $25.20 / 7.2 | $2.61 / 19.3 |
-| Free-cash-flow yield | 16.8% | 6.1% |
-| Free cash flow breaks even at | $32.49 | $2.38 |
-| Benchmark implied by the share price at its median multiple | $78.33, 9% below today | $3.42, 2% below today |
-| Share move per 1% benchmark move: model / market | 1.63% / 0.41% | 1.95% / 0.18% |
+| | Oil producer (WTI $82.29) | Gas producer (Henry Hub $3.607) | LNG exporter |
+|---|---|---|---|
+| Drivers | By product: oil 99%, NGL 28% of WTI; gas 25% of Henry Hub | One realization: 90% of Henry Hub | Fitted: EBITDA $2.0bn + $1.5bn per $1 of Henry Hub, R² 0.70 |
+| EPS / P/E | $22.66 / 8.0 | $2.94 / 17.4 | $16.67 / 19.4 |
+| Free-cash-flow yield | 15.3% | 6.7% | 3.1% |
+| Free cash flow breaks even at | $31.51 | $2.28 | $1.53 |
+| Benchmark implied by the share price at its median multiple | $79.07, 4% below today | $3.42, 5% below today | $5.64, 56% above today |
+| Share move per 1% benchmark move: model / market | 1.60% / 0.41% | 1.77% / 0.18% | 1.03% / 0.04% |
 
-Both stocks price in less than today's front month, the oil producer markedly so. They
-also move far less with the front month than a permanent price change would justify,
-which is consistent with the market treating front-month moves as mostly temporary and
-pricing these companies off longer-dated prices. That gap is the starting point for the
-thesis note, the next step.
+The producers trade below today's front month, and move far less with it than a lasting
+change would justify. The LNG exporter's share price is unrelated to Henry Hub; its
+valuation rests on contracted growth the filings' totals cannot show. The
+[research note](docs/research-note.md) draws the conclusions.
 
 **How it was checked**
 
 - **Units in the filings.** Production is tagged inconsistently, so every figure is
   checked against the company's own sales: sales per unit must be a plausible share of
-  the benchmark. On the real filings this caught two kinds of error. The oil producer
-  tags barrels as thousands of barrels in every year from 2020 to 2025; each figure is
-  scaled back and reported. The gas producer's 2025 10-K gives production in two units
-  that disagree by a factor of a thousand; the one that fits is used. A figure is
-  rescaled only when exactly one power of a thousand fits, and is left out otherwise.
+  the benchmark. On the real filings this caught three kinds of error. The oil producer
+  tags barrels as thousands of barrels in every year from 2020 to 2025, and does the
+  same with each product's volume in its 10-K. The gas producer's 2025 10-K gives
+  production in two units that disagree by a factor of a thousand. A figure is rescaled
+  only when exactly one power of a thousand fits, and every correction is listed.
+- **Products add up.** Product volumes must add up to total production, and the
+  by-product drivers must reproduce the year they came from exactly. On the stored data
+  they do, to the dollar.
 - **Share price history.** The price source adjusts old closes for splits and spin-offs,
   so a close times the shares reported then can be wrong. Each year is checked against
   the public float the company reported in its own 10-K. Run over the full history, it
   flags exactly the gas producer's 2016-2018 closes, adjusted for a 2018 spin-off. The
   last five year ends, which the model uses, all pass.
-- **Backtest.** Each year's sales and EBITDA are predicted from the previous year's
-  drivers, given that year's actual price and production. The median EBITDA error is
-  11.9% for the oil producer and 21.1% for the gas producer, against 27.2% and 53.5% for
-  simply repeating last year's EBITDA.
-- Tests build a company-facts payload from known drivers, so the drivers must reproduce
-  the year they came from exactly, and every forecast, breakeven, multiple and implied
-  price is checked against the numbers that made it. Breaking the code on purpose in 26
-  places made the tests fail in all 26, after adding tests for eight that first got
-  through.
+- **Backtest.** Each year's sales and EBITDA are predicted from the years before, given
+  that year's actual price: the producers from the previous year's drivers, the LNG
+  exporter from lines fitted to the earlier years. Median EBITDA errors are 11.9%,
+  21.1% and 15.4%, against 27.2%, 53.5% and 38.8% for simply repeating last year's
+  EBITDA.
+- Tests build company-facts payloads and 10-K files from known drivers, so every
+  driver, forecast, breakeven, multiple and implied price is checked against the
+  numbers that made it. Breaking the code on purpose in 26 places in the first version,
+  and 28 more in the product split, LNG model and Research tab, made the tests fail in
+  all of them, after adding tests for eleven that first got through.
 
 ## Automation
 
@@ -550,8 +575,11 @@ Two GitHub Actions workflows, in `.github/workflows/`.
   which is not freely available. It uses the front month in place of a futures curve,
   holds production flat, and leaves out hedges. Realization is one number per company,
   so a shift in product mix or regional basis shows up as model error.
-- The SEC's archive of full filings asks automated clients for a contact email, so the
-  model uses only the company-facts API, which has no product split (oil, gas, NGL).
+- The split by product needs `SEC_CONTACT`, because the SEC's archive asks automated
+  clients for a contact. The gas producer's 10-K splits production by product but not
+  sales, so it keeps one realization. The LNG exporter tags no volumes at all, so its
+  model is a fit to six annual results, and its slope mostly reflects the 2022 global
+  gas spike rather than Henry Hub.
 - The Actions cache is not permanent storage: GitHub evicts entries unused for 7 days,
   and turns off scheduled workflows in a repository with no activity for 60 days. Either
   way the next run downloads the full history again; only the revision log restarts.
@@ -571,16 +599,17 @@ src/commodity_platform/
   prices.py                    returns, volatility, correlation, spreads
   reports.py                   terminal tables and Excel export
   dashboard/                   Streamlit page (app.py), its data (data.py, desk.py,
-                               tca_view.py, risk_view.py), charts and tables
+                               research_view.py, tca_view.py, risk_view.py), charts
+                               and tables
   trading/                     simulated desk: contracts, lifecycle ledger, simulator,
                                counterparty files, blotter views
   recon/                       reconciliation engine, daily run, engine check, report
   execution/                   execution quality: costs, liquidity, outliers, report
   risk/                        limits, pre-trade checks, positions and P&L, VaR, alerts
-  equity/                      company model: facts and data checks, drivers, report
+  equity/                      company models: facts and data checks, drivers, report
   workbook.py                  formatted Excel output for the operations reports
   cli.py                       cplat command
 tests/
 .github/workflows/             tests and scheduled data refresh
-docs/                          dashboard screenshots
+docs/                          research note, dashboard screenshots
 ```

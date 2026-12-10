@@ -43,6 +43,8 @@ def jobs(catalog: Catalog, session: requests.Session, now: datetime) -> Iterator
         )
     for c in catalog.companies:
         yield db.SEC_FACTS, c.ticker, lambda c=c: sec.parse(sec.fetch(session, c), c)
+        if sec.has_contact():       # the SEC archive requires a contact
+            yield db.SEC_FILING_FACTS, c.ticker, lambda c=c: sec.load_filing(session, c)
         shares = equity_instrument(c.ticker, c.name)
         yield db.EQUITY_DAILY, c.ticker, lambda s=shares: market.parse_daily(
             market.fetch_daily(session, s, start, now), s, start, now

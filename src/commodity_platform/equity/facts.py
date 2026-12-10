@@ -37,6 +37,8 @@ class Facts:
     company: Company
     raw: pd.DataFrame
     findings: list[dict] = field(default_factory=list)
+    # Facts by one dimension from the latest 10-K's own file (empty without SEC_CONTACT).
+    filing: pd.DataFrame = field(default_factory=pd.DataFrame)
 
     def note(self, year: int | None, check: str, detail: str) -> None:
         self.findings.append({"ticker": self.company.ticker, "year": year, "check": check,
@@ -46,7 +48,9 @@ class Facts:
 def load(conn: sqlite3.Connection, company: Company) -> Facts:
     raw = pd.read_sql("SELECT * FROM sec_facts WHERE ticker = ?", conn,
                       params=(company.ticker,))
-    return Facts(company, raw)
+    filing = pd.read_sql("SELECT * FROM sec_filing_facts WHERE ticker = ?", conn,
+                         params=(company.ticker,))
+    return Facts(company, raw, filing=filing)
 
 
 def _days(frame: pd.DataFrame) -> pd.Series:
@@ -136,6 +140,118 @@ def production(facts: Facts, sales: pd.Series, benchmark: pd.Series) -> pd.Serie
     return pd.Series(out, dtype=float).sort_index()
 
 
+# --- by product, from the 10-K's own file ---------------------------------------------
+
+REVENUE_TAG = "RevenueFromContractWithCustomerExcludingAssessedTax"
+VOLUME_TAG = "ProvedDevelopedAndUndevelopedReservesProduction"
+# Members naming one product, as companies tag them. Anything else is ignored.
+REVENUE_MEMBERS = {
+    "OilExplorationandProductionMember": "oil", "CrudeOilMember": "oil", "OilMember": "oil",
+    "OilAndCondensateMember": "oil", "NaturalGasLiquidsProductionMember": "ngl",
+    "NaturalGasLiquidsMember": "ngl", "NaturalGasLiquidsReservesMember": "ngl",
+    "NaturalGasProductionMember": "gas", "NaturalGasMember": "gas",
+    "NaturalGasReservesMember": "gas",
+}
+# Members holding the sales of all the company's own production.
+TOTAL_MEMBERS = {"OilNaturalGasAndNaturalGasLiquidMember", "OilAndGasMember",
+                 "SalesOfNaturalGasNGLsAndOilAtProductionMember"}
+VOLUME_MEMBERS = {"CrudeOilMember": "oil", "OilReservesMember": "oil",
+                  "OilAndCondensateReservesMember": "oil",
+                  "NaturalGasLiquidsReservesMember": "ngl", "NaturalGasReservesMember": "gas"}
+PRODUCTS = ("oil", "ngl", "gas")
+PRODUCT_BENCHMARK = {"oil": "CL", "ngl": "CL", "gas": "NG"}
+PRODUCT_UNIT = {"oil": "bbl", "ngl": "bbl", "gas": "mcf"}
+VOLUME_SCALE = {"bbl": {"bbl": 1.0, "bbls": 1.0, "mbbl": 1e3, "mbbls": 1e3, "mmbbl": 1e6,
+                        "mmbbls": 1e6},
+                "mcf": {"mcf": 1.0, "mmcf": 1e3, "bcf": 1e6, "tcf": 1e9}}
+# Realized price over the benchmark, per product. Wide for gas: Permian gas has sold for
+# a small fraction of Henry Hub.
+PRODUCT_BAND = {"oil": (0.5, 1.5), "ngl": (0.05, 1.0), "gas": (0.02, 2.5)}
+# A product's volume in the company's production unit.
+TO_COMPANY_UNIT = {("bbl", "boe"): 1.0, ("mcf", "boe"): 1 / 6, ("bbl", "mcfe"): 6.0,
+                   ("mcf", "mcfe"): 1.0}
+
+
+def _filing(facts: Facts, tag: str, axis: str) -> pd.DataFrame:
+    f = facts.filing
+    if f.empty:
+        return f
+    f = f[(f.tag == tag) & (f.axis == axis)]
+    return f.assign(year=pd.to_datetime(f.period_end).dt.year)
+
+
+def product_total(facts: Facts) -> pd.Series:
+    """Sales of the company's own production by year, where the 10-K reports them."""
+    f = _filing(facts, REVENUE_TAG, "ProductOrServiceAxis")
+    if f.empty:
+        return pd.Series(dtype=float)
+    f = f[f.member.isin(TOTAL_MEMBERS)]
+    return f.sort_values("filed").groupby("year").val.last()
+
+
+def products(conn: sqlite3.Connection, facts: Facts, year: int,
+             production_total: float) -> pd.DataFrame:
+    """Volume, sales and realization of each product in `year`, from the 10-K's own file.
+
+    Volumes are checked like total production: each product's realized price must be a
+    plausible share of its benchmark, or its figure is rescaled by the one power of a
+    thousand that makes it so. Sales are left empty when the 10-K does not split them.
+    """
+    c = facts.company
+    vol = _filing(facts, VOLUME_TAG, "ReserveQuantitiesByTypeOfReserveAxis")
+    rev = _filing(facts, REVENUE_TAG, "ProductOrServiceAxis")
+    if vol.empty or c.kind != "producer":
+        return pd.DataFrame()
+    vol = vol[(vol.year == year) & vol.member.isin(VOLUME_MEMBERS)]
+    rev = rev[(rev.year == year) & rev.member.isin(REVENUE_MEMBERS)]
+    revenue = rev.assign(product=rev.member.map(REVENUE_MEMBERS)).groupby("product").val.max()
+    rows = []
+    for r in vol.sort_values("filed").drop_duplicates("member", keep="last").itertuples():
+        product = VOLUME_MEMBERS[r.member]
+        unit = PRODUCT_UNIT[product]
+        scale = VOLUME_SCALE[unit].get(r.unit.lower())
+        if scale is None:
+            facts.note(year, "product volume", f"{product}: unknown unit {r.unit}, ignored")
+            continue
+        volume = r.val * scale
+        sales = revenue.get(product, np.nan)
+        price = benchmark_by_year(conn, PRODUCT_BENCHMARK[product]).get(year, np.nan)
+        if not np.isnan(sales):
+            band = PRODUCT_BAND[product]
+
+            def share(v: float, sales: float = sales, price: float = price) -> float:
+                return sales / v / price
+            if not band[0] <= share(volume) <= band[1]:
+                fits = [p for p in (-6, -3, 3, 6)
+                        if band[0] <= share(volume * 10.0 ** p) <= band[1]]
+                if len(fits) != 1:
+                    facts.note(year, "product volume", f"{product}: no plausible figure; "
+                               "the split is not used")
+                    return pd.DataFrame()
+                facts.note(year, "product volume",
+                           f"{product}: tagged in {r.unit}, but the realized price would "
+                           f"be {share(volume):.4g} times the benchmark; scaled by "
+                           f"1e{fits[0]:+d}, giving {share(volume * 10.0 ** fits[0]):.0%}")
+                volume *= 10.0 ** fits[0]
+        rows.append({"product": product, "unit": unit, "volume": volume, "sales": sales,
+                     "benchmark": PRODUCT_BENCHMARK[product], "benchmark_price": price,
+                     "realized_price": sales / volume,
+                     "realization": sales / volume / price,
+                     "company_units": volume * TO_COMPANY_UNIT[(unit, c.unit)]})
+    out = pd.DataFrame(rows)
+    if out.empty:
+        return out
+    out["share"] = out.company_units / out.company_units.sum()
+    total = out.company_units.sum()
+    if abs(total / production_total - 1) > 0.02:
+        facts.note(year, "product volume", f"products add up to {total:,.0f} {c.unit}, "
+                   f"against total production of {production_total:,.0f}")
+    if out.sales.isna().any():
+        facts.note(year, "product sales", "the 10-K does not split sales by product: one "
+                   "realization for all products")
+    return out.set_index("product").reindex([p for p in PRODUCTS if p in set(out["product"])])
+
+
 def _sum(facts: Facts, tags: tuple[str, ...]) -> pd.Series:
     parts = [annual(facts, t) for t in tags]
     parts = [p for p in parts if not p.empty]
@@ -148,20 +264,32 @@ def history(conn: sqlite3.Connection, facts: Facts) -> pd.DataFrame:
     """One row per fiscal year with everything the model needs, as reported."""
     c = facts.company
     revenue = annual(facts, c.revenue)
-    hedges = (annual(facts, c.hedges_in_revenue) if c.hedges_in_revenue
-              else pd.Series(dtype=float))
-    sales = revenue.sub(hedges.reindex(revenue.index).fillna(0.0))
+    in_revenue = (annual(facts, c.hedges_in_revenue) if c.hedges_in_revenue
+                  else pd.Series(dtype=float)).reindex(revenue.index)
+    in_costs = (annual(facts, c.hedges_in_costs) if c.hedges_in_costs
+                else pd.Series(dtype=float)).reindex(revenue.index)
+    sales = revenue.sub(in_revenue.fillna(0.0))
+    source = pd.Series("company facts", index=sales.index)
+    if c.kind == "producer":
+        # Sales of the company's own production, where the 10-K reports them: leaves out
+        # other businesses (pipelines, purchased oil) that the price does not drive.
+        own = product_total(facts).reindex(sales.index)
+        sales = own.fillna(sales)
+        source[own.notna()] = "10-K, own production"
     bench = benchmark_by_year(conn, c.benchmark)
-    out = pd.DataFrame({"sales": sales, "hedges_removed": hedges.reindex(revenue.index)})
+    out = pd.DataFrame({"sales": sales, "sales_source": source,
+                        "hedges_removed": in_revenue.fillna(0.0) + in_costs.fillna(0.0)})
+    out.loc[in_revenue.isna() & in_costs.isna(), "hedges_removed"] = np.nan
     out["benchmark"] = bench.reindex(out.index)
-    out["production"] = production(facts, sales, bench).reindex(out.index)
+    out["production"] = (production(facts, sales, bench).reindex(out.index)
+                         if c.kind == "producer" else np.nan)
     out["unit_sales"] = out.sales / out.production
     out["realization"] = out.unit_sales / out.benchmark
     out["production_tax"] = annual(facts, "ProductionTaxExpense").reindex(out.index)
     out["operating_income"] = annual(facts, "OperatingIncomeLoss").reindex(out.index)
     out["dda"] = annual(facts, "DepreciationDepletionAndAmortization").reindex(out.index)
     out["impairments"] = _sum(facts, c.impairments).reindex(out.index)
-    # EBITDA before impairments and before the hedging gains removed from sales.
+    # EBITDA before impairments and before hedging gains, wherever they were booked.
     out["ebitda"] = (out.operating_income + out.dda + out.impairments.fillna(0.0)
                      - out.hedges_removed.fillna(0.0))
     tax = out.production_tax.fillna(0.0)
@@ -178,13 +306,17 @@ def history(conn: sqlite3.Connection, facts: Facts) -> pd.DataFrame:
     out["minority_income"] = annual(
         facts, "NetIncomeLossAttributableToNoncontrollingInterest").reindex(out.index)
     out["capex"] = annual(facts, c.capex).reindex(out.index)
-    out["dividends"] = annual(facts, "PaymentsOfDividendsCommonStock").reindex(out.index)
+    dividends = annual(facts, "PaymentsOfDividendsCommonStock")
+    if dividends.empty:
+        dividends = annual(facts, "PaymentsOfDividends")
+    out["dividends"] = dividends.reindex(out.index)
     out["diluted_shares"] = annual(facts, "WeightedAverageNumberOfDilutedSharesOutstanding",
                                    "shares").reindex(out.index)
     out["eps"] = annual(facts, "EarningsPerShareDiluted", "USD/shares").reindex(out.index)
     out = out[out.sales.notna()].rename_axis("year")
     noted = {f["year"] for f in facts.findings}
-    untagged = [int(y) for y in out.index[out.production.isna()] if y not in noted]
+    untagged = [int(y) for y in out.index[out.production.isna()] if y not in noted
+                and c.kind == "producer"]
     if untagged:
         span = (f"{untagged[0]}" if len(untagged) == 1
                 else f"{untagged[0]}-{untagged[-1]}")

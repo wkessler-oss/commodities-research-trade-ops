@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 EXPIRY_RULES = {"wti", "henry_hub", "brent"}  # implemented in rolls.py
 CATALOG_PATH = ROOT / "config" / "catalog.toml"
 PRODUCTION_UNITS = ("boe", "mcfe")
+COMPANY_KINDS = ("producer", "lng")
 
 
 def db_path() -> Path:
@@ -50,22 +51,28 @@ class Series:
 
 @dataclass(frozen=True)
 class Company:
-    """A listed energy producer, modeled from its SEC filings (see equity/).
+    """A listed energy company, modeled from its SEC filings (see equity/).
 
-    revenue: the XBRL tag holding its oil and gas sales. hedges_in_revenue: a tag of
-    derivative gains the company reports inside revenue, taken back out so the model sees
-    sales at market prices. impairments, capex: tags summed for each.
+    kind: "producer" (an oil or gas producer, modeled per unit of production) or "lng"
+    (an LNG exporter, whose sales and EBITDA are fitted against the benchmark over the
+    years from fit_from). revenue: the XBRL tag holding its sales. hedges_in_revenue /
+    hedges_in_costs: tags of derivative gains the company books inside revenue or cost of
+    sales, taken back out so the model sees results at market prices. impairments, capex:
+    tags summed for each.
     """
 
     ticker: str
     cik: int
     name: str
     benchmark: str            # instrument symbol whose price drives the sales
-    unit: str                 # production unit: "boe" or "mcfe"
     revenue: str
     capex: str
+    kind: str = "producer"
+    unit: str = ""            # producers: "boe" or "mcfe"
     hedges_in_revenue: str | None = None
+    hedges_in_costs: str | None = None
     impairments: tuple[str, ...] = ()
+    fit_from: int | None = None
 
 
 @dataclass(frozen=True)
@@ -109,8 +116,12 @@ def load_catalog(path: Path = CATALOG_PATH) -> Catalog:
     for c in catalog.companies:
         if c.benchmark not in symbols:
             raise ValueError(f"{c.ticker}: unknown benchmark {c.benchmark}")
-        if c.unit not in PRODUCTION_UNITS:
+        if c.kind not in COMPANY_KINDS:
+            raise ValueError(f"{c.ticker}: kind must be one of {COMPANY_KINDS}")
+        if c.kind == "producer" and c.unit not in PRODUCTION_UNITS:
             raise ValueError(f"{c.ticker}: production unit must be one of {PRODUCTION_UNITS}")
+        if c.kind == "lng" and not c.fit_from:
+            raise ValueError(f"{c.ticker}: an LNG exporter needs fit_from")
         if c.ticker in symbols:
             raise ValueError(f"{c.ticker}: also an instrument symbol")
     for s in catalog.series:

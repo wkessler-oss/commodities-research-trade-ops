@@ -1,27 +1,35 @@
-"""A driver-based model of a producer: the commodity price flows to sales, EBITDA,
-earnings and free cash flow, and the result is set against the share price.
+"""A driver-based model of a listed energy company: the commodity price flows to sales,
+EBITDA, earnings and free cash flow, and the result is set against the share price.
 
-Drivers come from the latest full year in the 10-K, all per unit of production:
+Every company is reduced to the same form: for a benchmark price P, per unit of
+production V (held at the latest year),
 
-- realization: sales per unit as a share of the benchmark's average price that year
-  (WTI for an oil producer, Henry Hub for a gas producer). It captures product mix,
-  basis and quality in one number;
-- production tax as a share of sales, cash cost per unit (everything between sales and
-  EBITDA), and depletion per unit;
-- interest paid, the effective tax rate, capex, and the minority share of profit.
-
-For a benchmark price P, with production V held at the latest year:
-
-    sales   = V x realization x P
-    EBITDA  = sales x (1 - production tax rate) - V x cash cost per unit
+    sales   = V x (sales_fixed + sales_slope x P)
+    EBITDA  = V x (ebitda_fixed + ebitda_slope x P)
     net     = (EBITDA - V x depletion per unit - interest) x (1 - tax rate) x (1 - minority)
     FCF     = EBITDA - interest - tax - capex
 
+Producers take their terms from the latest full year in the 10-K:
+
+- realization: sales per unit over the benchmark's average price that year. Where the
+  10-K splits sales and production by product, each product has its own realization
+  against its own benchmark: oil and NGL against WTI, gas against Henry Hub. Products
+  priced off the other benchmark are held at its price today, so they are part of the
+  fixed term; their own sensitivity is reported separately;
+- production tax as a share of sales, and cash cost per unit (everything between sales
+  after production tax and EBITDA), so ebitda_fixed = sales_fixed x (1 - tax) - cost and
+  ebitda_slope = sales_slope x (1 - tax);
+- depletion per unit, interest paid, the effective tax rate, capex, and the minority
+  share of profit.
+
+An LNG exporter does not tag its volumes, so V is 1 and its sales and EBITDA are fitted
+as straight lines against the benchmark's annual average over the years from fit_from.
+
 Against the market: P/E, FCF yield and EV/EBITDA at today's share price; the benchmark
 prices at which FCF covers nothing (breakeven) and the dividend; and the benchmark price
-the share price implies if the company traded at its own median EV/EBITDA over the
-last five year ends. The stock's measured sensitivity to the benchmark is compared with
-the model's.
+the share price implies if the company traded at its own median EV/EBITDA over the last
+five year ends. The stock's measured sensitivity to the benchmark is compared with the
+model's.
 """
 
 from __future__ import annotations
@@ -42,6 +50,7 @@ MAX_MINORITY = 0.5
 BETA_SESSIONS = 252
 GRID = np.round(np.arange(0.6, 1.41, 0.1), 2)       # benchmark as a multiple of today's
 MULTIPLE_YEARS = 5
+MIN_FIT_YEARS = 3
 # Price x shares over the reported public float. Above 1 is normal (affiliates' shares
 # are not in the float); a split or spin-off adjustment shows as about 0.5 or 2.
 FLOAT_BAND = (0.85, 1.8)
@@ -50,10 +59,12 @@ FLOAT_BAND = (0.85, 1.8)
 @dataclass(frozen=True)
 class Drivers:
     year: int
+    method: str                    # "one realization", "by product" or "fitted"
     production: float
-    realization: float
-    production_tax_rate: float
-    unit_cash_cost: float
+    sales_fixed: float
+    sales_slope: float
+    ebitda_fixed: float
+    ebitda_slope: float
     unit_dda: float
     interest: float
     tax_rate: float
@@ -61,37 +72,90 @@ class Drivers:
     capex: float
     dividends: float
     shares: float
+    realization: float = np.nan    # sales per unit over the benchmark, that year
+    production_tax_rate: float = np.nan
+    unit_cash_cost: float = np.nan
+    secondary_benchmark: str | None = None
+    secondary_ebitda_slope: float = 0.0   # EBITDA per unit move in the other benchmark
+    fit_r2: float = np.nan
 
 
-def drivers(history: pd.DataFrame, shares: float, year: int | None = None) -> Drivers:
-    """The latest complete year's drivers (or `year`'s)."""
-    usable = history.dropna(subset=["production", "ebitda", "benchmark"])
-    if usable.empty:
-        raise ValueError("no year with sales, production and EBITDA")
-    y = int(usable.index.max() if year is None else year)
-    row = usable.loc[y]
+def _common(history: pd.DataFrame, y: int, shares: float) -> dict:
+    row = history.loc[y]
     tax = (row.income_tax / row.pretax if row.pretax and row.pretax > 0
            else STATUTORY_TAX)
     recent = history.loc[:y].tail(3)
     profit = recent.profit_loss.sum()
     minority = recent.minority_income.sum() / profit if profit > 0 else 0.0
+    return {"year": y, "interest": 0.0 if np.isnan(row.interest) else row.interest,
+            "tax_rate": float(np.clip(tax, 0.0, MAX_TAX)),
+            "minority_share": float(np.clip(0.0 if np.isnan(minority) else minority, 0.0,
+                                            MAX_MINORITY)),
+            "capex": row.capex, "dividends": 0.0 if np.isnan(row.dividends)
+            else row.dividends, "shares": shares}
+
+
+def drivers(history: pd.DataFrame, shares: float, year: int | None = None,
+            split: pd.DataFrame | None = None, benchmark: str | None = None,
+            today: dict[str, float] | None = None) -> Drivers:
+    """A producer's drivers from its latest complete year (or `year`'s).
+
+    split: the year's products (facts.products). Used when it has sales for every
+    product; products priced off a benchmark other than `benchmark` are held at their
+    benchmark's price in `today`.
+    """
+    usable = history.dropna(subset=["production", "ebitda", "benchmark"])
+    if usable.empty:
+        raise ValueError("no year with sales, production and EBITDA")
+    y = int(usable.index.max() if year is None else year)
+    row = usable.loc[y]
+    tax = 0.0 if np.isnan(row.production_tax_rate) else row.production_tax_rate
+    cost = row.unit_cash_cost
+    fixed, slope, method, other, other_slope = 0.0, row.realization, "one realization", None, 0.0
+    if split is not None and len(split) and split.sales.notna().all():
+        per_unit = split.volume / row.production * split.realization
+        primary = split.benchmark == benchmark
+        slope = float(per_unit[primary].sum())
+        others = split[~primary]
+        if len(others):
+            other = others.benchmark.iloc[0]
+            fixed = float((per_unit[~primary] * (today or {}).get(other, np.nan)).sum())
+            other_slope = float((others.volume * others.realization).sum() * (1 - tax))
+        method = "by product"
     return Drivers(
-        year=y, production=row.production, realization=row.realization,
-        production_tax_rate=0.0 if np.isnan(row.production_tax_rate)
-        else row.production_tax_rate,
-        unit_cash_cost=row.unit_cash_cost, unit_dda=row.unit_dda,
-        interest=0.0 if np.isnan(row.interest) else row.interest,
-        tax_rate=float(np.clip(tax, 0.0, MAX_TAX)),
-        minority_share=float(np.clip(0.0 if np.isnan(minority) else minority, 0.0,
-                                     MAX_MINORITY)),
-        capex=row.capex, dividends=0.0 if np.isnan(row.dividends) else row.dividends,
-        shares=shares)
+        method=method, production=row.production, sales_fixed=fixed, sales_slope=slope,
+        ebitda_fixed=fixed * (1 - tax) - cost, ebitda_slope=slope * (1 - tax),
+        unit_dda=row.unit_dda, realization=row.realization, production_tax_rate=tax,
+        unit_cash_cost=cost, secondary_benchmark=other, secondary_ebitda_slope=other_slope,
+        **_common(history, y, shares))
+
+
+def fit(x: pd.Series, y: pd.Series) -> tuple[float, float, float]:
+    """Intercept, slope and R² of a least-squares line."""
+    slope, intercept = np.polyfit(x, y, 1)
+    resid = y - (intercept + slope * x)
+    r2 = 1 - (resid ** 2).sum() / ((y - y.mean()) ** 2).sum()
+    return float(intercept), float(slope), float(r2)
+
+
+def fitted(history: pd.DataFrame, shares: float, since: int,
+           year: int | None = None) -> Drivers:
+    """An LNG exporter's drivers: sales and EBITDA fitted against the benchmark."""
+    h = history.dropna(subset=["sales", "ebitda", "benchmark"]).loc[since:year]
+    if len(h) < MIN_FIT_YEARS:
+        raise ValueError(f"need {MIN_FIT_YEARS} years from {since} to fit, have {len(h)}")
+    s0, s1, _ = fit(h.benchmark, h.sales)
+    e0, e1, r2 = fit(h.benchmark, h.ebitda)
+    y = int(h.index.max())
+    return Drivers(method="fitted", production=1.0, sales_fixed=s0, sales_slope=s1,
+                   ebitda_fixed=e0, ebitda_slope=e1, unit_dda=history.loc[y, "dda"],
+                   fit_r2=r2, **_common(history, y, shares))
 
 
 def forecast(d: Drivers, price: float) -> dict[str, float]:
     """One year at benchmark `price`."""
-    sales = d.production * d.realization * price
-    ebitda = sales * (1 - d.production_tax_rate) - d.production * d.unit_cash_cost
+    sales = d.production * (d.sales_fixed + d.sales_slope * price)
+    ebitda = d.production * (d.ebitda_fixed + d.ebitda_slope * price)
     ebit = ebitda - d.production * d.unit_dda
     pretax = ebit - d.interest
     tax = d.tax_rate * pretax           # a loss earns a credit at the same rate
@@ -122,16 +186,36 @@ def solve(d: Drivers, target: float, field: str = "fcf_to_equity",
 
 def ebitda_slope(d: Drivers) -> float:
     """Change in EBITDA per unit of benchmark price."""
-    return d.production * d.realization * (1 - d.production_tax_rate)
+    return d.production * d.ebitda_slope
 
 
 def sensitivity(d: Drivers, price: float) -> pd.DataFrame:
     return pd.DataFrame([forecast(d, price * m) | {"multiple": m} for m in GRID])
 
 
-def backtest(history: pd.DataFrame) -> pd.DataFrame:
-    """Each year's sales and EBITDA predicted from the previous year's drivers, given that
-    year's actual price and production; against simply repeating last year's EBITDA."""
+def backtest(history: pd.DataFrame, since: int | None = None) -> pd.DataFrame:
+    """Each year's sales and EBITDA predicted from the years before, given that year's
+    actual price (and production); against simply repeating last year's EBITDA.
+
+    Producers use the previous year's drivers. With `since` (an LNG exporter), each year
+    uses lines fitted to the years from `since` up to the year before, once there are
+    enough of them.
+    """
+    if since is not None:
+        h = history.dropna(subset=["sales", "ebitda", "benchmark"]).loc[since:]
+        rows = []
+        for i in range(MIN_FIT_YEARS, len(h)):
+            before, a = h.iloc[:i], h.iloc[i]
+            s0, s1, _ = fit(before.benchmark, before.sales)
+            e0, e1, _ = fit(before.benchmark, before.ebitda)
+            sales, ebitda = s0 + s1 * a.benchmark, e0 + e1 * a.benchmark
+            rows.append({"year": int(h.index[i]), "benchmark": a.benchmark,
+                         "sales": a.sales, "predicted_sales": sales,
+                         "sales_error": sales / a.sales - 1, "ebitda": a.ebitda,
+                         "predicted_ebitda": ebitda, "ebitda_error": ebitda / a.ebitda - 1,
+                         "naive_ebitda": before.ebitda.iloc[-1],
+                         "naive_ebitda_error": before.ebitda.iloc[-1] / a.ebitda - 1})
+        return pd.DataFrame(rows)
     h = history.dropna(subset=["production", "ebitda", "benchmark"])
     rows = []
     for prev, year in zip(h.index[:-1], h.index[1:], strict=True):
@@ -143,7 +227,7 @@ def backtest(history: pd.DataFrame) -> pd.DataFrame:
                      "sales": a.sales, "predicted_sales": sales,
                      "sales_error": sales / a.sales - 1, "ebitda": a.ebitda,
                      "predicted_ebitda": ebitda, "ebitda_error": ebitda / a.ebitda - 1,
-                     "naive_ebitda_error": p.ebitda / a.ebitda - 1})
+                     "naive_ebitda": p.ebitda, "naive_ebitda_error": p.ebitda / a.ebitda - 1})
     return pd.DataFrame(rows)
 
 
@@ -227,6 +311,7 @@ def beta(conn: sqlite3.Connection, catalog: Catalog, company: Company,
 class Valuation:
     company: Company
     history: pd.DataFrame
+    products: pd.DataFrame
     drivers: Drivers
     market: dict[str, float | str]
     base: dict[str, float]
@@ -247,7 +332,22 @@ def value(conn: sqlite3.Connection, catalog: Catalog, company: Company) -> Valua
     history = fx.history(conn, f)
     bal = fx.balance(f)
     shares, shares_on = bal["shares"]
-    d = drivers(history, shares)
+    today = {i.symbol: float(queries.daily_bars(conn, i.symbol).close.iloc[-1])
+             for i in catalog.instruments if i.symbol in set(fx.PRODUCT_BENCHMARK.values())
+             | {company.benchmark}}
+    split = pd.DataFrame()
+    if company.kind == "lng":
+        d = fitted(history, shares, company.fit_from)
+    else:
+        latest = history.dropna(subset=["production", "ebitda", "benchmark"])
+        if latest.empty:
+            raise ValueError(f"{company.ticker}: no year with sales, production and EBITDA")
+        y = int(latest.index.max())
+        split = fx.products(conn, f, y, latest.loc[y, "production"])
+        if f.filing.empty:
+            f.note(None, "product split", "no 10-K file stored (it needs SEC_CONTACT): one "
+                   "realization for all products")
+        d = drivers(history, shares, split=split, benchmark=company.benchmark, today=today)
     px = share_prices(conn, company.ticker)
     if px.empty:
         raise ValueError(f"{company.ticker}: no share prices stored; run `cplat refresh`")
@@ -286,8 +386,10 @@ def value(conn: sqlite3.Connection, catalog: Catalog, company: Company) -> Valua
         if base["ebitda"] > 0 else np.nan,
         "beta": b["beta"], "beta_r2": b["r2"], "beta_sessions": b["sessions"],
     }
-    return Valuation(company, history, d, market, base, sensitivity(d, bench_price),
-                     backtest(history), hist, f.findings)
+    return Valuation(company, history, split, d, market, base,
+                     sensitivity(d, bench_price),
+                     backtest(history, company.fit_from if company.kind == "lng" else None),
+                     hist, f.findings)
 
 
 def run(conn: sqlite3.Connection, catalog: Catalog) -> list[Valuation]:

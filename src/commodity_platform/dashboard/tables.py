@@ -72,14 +72,25 @@ PRICES = {"close", "low_52w", "high_52w"}
 TRADE_PRICES = {"price", "avg_price", "arrival_price", "limit_price", "interval_vwap",
                 "day_vwap", "interval_low", "interval_high", "mark"}
 PERCENTS = {"fill_rate", "clean_first_time", "trades_with_break", "first_recon_break_rate",
-            "share", "beat_vwap", "utilization", "var_use", "share_of_gross", "net_use"}
+            "share", "beat_vwap", "utilization", "var_use", "share_of_gross", "net_use",
+            # company models
+            "fcf_yield", "implied_vs_today", "realization", "production_tax_rate",
+            "tax_rate", "minority_share", "sales_error", "ebitda_error",
+            "naive_ebitda_error"}
 # Shares of market volume are often well under 1%, so they keep two decimals.
 SMALL_PERCENTS = {"participation", "pct_adv", "median_pct_adv", "max_pct_adv",
                   "median_participation", "max_participation"}
 WHOLE = {"quantity", "filled", "signed_quantity", "oldest_open", "multiplier",
          "net_quantity", "net_limit", "median_order", "bars", "minutes"}
-ONE_DECIMAL = {"median_days_to_resolve", "avg_open_breaks", "breaks_per_100"}
-TWO_DECIMALS = {"range_position", "kupiec_p", "score"}
+ONE_DECIMAL = {"median_days_to_resolve", "avg_open_breaks", "breaks_per_100", "pe",
+               "ev_ebitda", "median_ev_ebitda"}
+TWO_DECIMALS = {"range_position", "kupiec_p", "score", "share_price", "eps", "fcf_per_share",
+                "model_elasticity", "beta", "beta_r2", "fit_r2", "realized_price",
+                "unit_cash_cost", "unit_dda", "sales_fixed", "sales_slope", "ebitda_fixed",
+                "ebitda_slope", "float_check"}
+# Benchmark prices in the company models: three decimals, since gas is quoted in them.
+BENCHMARK_PRICES = {"benchmark_price", "benchmark_price_avg", "implied_benchmark",
+                    "fcf_breakeven", "dividend_breakeven"}
 STALE = "rgba(236, 70, 71, 0.16)"
 EMPTY = "–"
 STAMP = re.compile(r"^(\d{4}-\d\d-\d\d)T(\d\d:\d\d)(:\d\d)?Z?$")
@@ -97,6 +108,10 @@ def number_format(field: str, scale: np.ndarray, integer: bool = False,
     """Format for one field. `scale` sets the decimals; `prices` sets them for a price."""
     signed = field.startswith(reports.SIGNED_PREFIXES) or field in SIGNED
     sign = "+" if signed else ""
+    if field == "year":
+        return "{:.0f}"
+    if field in BENCHMARK_PRICES:
+        return "{:,.3f}"
     if reports.is_percent(field) or field in PERCENTS:
         return f"{{:{sign}.1%}}"
     if field in SMALL_PERCENTS:

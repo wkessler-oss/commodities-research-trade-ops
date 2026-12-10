@@ -406,12 +406,12 @@ unit = "USD/MMBtu"
 unit_text = "Dollars per Million Btu"
 release_lag_days = 9
 
-# --- Listed producers -----------------------------------------------------
-# Modeled from their SEC filings (XBRL company facts) by `cplat model`; share prices
-# from the same daily source as the instruments. Tags are US-GAAP names.
-# revenue: oil and gas sales. hedges_in_revenue: derivative gains reported inside
-# revenue, removed so sales are at market prices. capex: drilling and completion spend,
-# not acquisitions.
+# --- Listed energy companies ----------------------------------------------
+# Modeled from their SEC filings (XBRL) by `cplat model`; share prices from the same
+# daily source as the instruments. Tags are US-GAAP names.
+# revenue: sales. hedges_in_revenue / hedges_in_costs: derivative gains reported inside
+# revenue or cost of sales, removed so results are at market prices. capex: spend on
+# wells or plant, not acquisitions.
 
 [[companies]]
 ticker = "FANG"
@@ -433,3 +433,15 @@ revenue = "Revenues"
 hedges_in_revenue = "DerivativeInstrumentsNotDesignatedAsHedgingInstrumentsGainLossNet"
 capex = "PaymentsToAcquirePropertyPlantAndEquipment"
 impairments = ["AssetImpairmentCharges"]   # includes oil and gas property impairments
+
+[[companies]]
+ticker = "LNG"
+cik = 3570
+name = "Cheniere Energy"
+kind = "lng"                 # LNG exporter: no production; fitted against Henry Hub
+benchmark = "NG"
+revenue = "Revenues"
+# Marks on its long-term gas supply contracts run through cost of sales.
+hedges_in_costs = "DerivativeInstrumentsNotDesignatedAsHedgingInstrumentsGainLossNet"
+capex = "PaymentsToAcquirePropertyPlantAndEquipment"
+fit_from = 2020              # first year with its liquefaction trains largely running

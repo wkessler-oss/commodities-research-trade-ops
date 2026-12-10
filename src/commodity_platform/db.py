@@ -50,6 +50,14 @@ SEC_FACTS = Dataset(
     untracked=("taxonomy", "tag", "unit", "period_start", "period_end", "form",
                "fiscal_year", "fiscal_period", "accn", "filed"),
 )
+# Keyed by filing too. Only the latest 10-K is fetched, so earlier ones are not resent:
+# no truncation guard.
+SEC_FILING_FACTS = Dataset(
+    "sec_filing_facts", "ticker", "fact_key", ("val",),
+    untracked=("tag", "unit", "axis", "member", "period_start", "period_end", "accn",
+               "filed"),
+    guard_truncation=False,
+)
 EQUITY_DAILY = Dataset(
     "equity_bars", "ticker", "trade_date", ("open", "high", "low", "close", "volume"),
     untracked=("adj_close",),

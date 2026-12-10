@@ -41,19 +41,31 @@ LABELS = {
     "fcf_per_share": "FCF per share (USD)", "predicted_sales": "Predicted sales (USD)",
     "sales_error": "Sales error", "predicted_ebitda": "Predicted EBITDA (USD)",
     "ebitda_error": "EBITDA error", "naive_ebitda_error": "Last year's EBITDA, error",
+    "naive_ebitda": "Last year's EBITDA (USD)",
     "float_check": "Price × shares / public float", "used": "Used", "check": "Check",
-    "detail": "Detail", "item": "Item",
+    "detail": "Detail", "item": "Item", "method": "Method",
+    "sales_fixed": "Sales, fixed part", "sales_slope": "Sales per $1 of benchmark",
+    "ebitda_fixed": "EBITDA, fixed part", "ebitda_slope": "EBITDA per $1 of benchmark",
+    "secondary_benchmark": "Other benchmark",
+    "secondary_ebitda_slope": "EBITDA per $1 of other benchmark (USD)",
+    "fit_r2": "Fit R²", "sales_source": "Sales from", "product": "Product",
+    "unit": "Unit", "volume": "Volume", "benchmark_price_avg": "Benchmark average",
+    "realized_price": "Realized price", "company_units": "Volume, company unit",
+    "share": "Share of production",
 }
 PERCENT = {"fcf_yield", "implied_vs_today", "realization", "production_tax_rate", "tax_rate",
-           "minority_share", "sales_error", "ebitda_error", "naive_ebitda_error"}
+           "minority_share", "sales_error", "ebitda_error", "naive_ebitda_error", "share"}
 WHOLE = {"shares", "debt", "cash", "minority_interest", "market_cap", "ev", "ebitda",
          "interest", "capex", "dividends", "sales", "hedges_removed", "production_tax",
          "operating_income", "dda", "impairments", "pretax", "income_tax", "net_income",
          "profit_loss", "minority_income", "diluted_shares", "ebit", "fcf", "fcf_to_equity",
-         "predicted_sales", "predicted_ebitda", "production", "beta_sessions"}
+         "predicted_sales", "predicted_ebitda", "production", "beta_sessions",
+         "secondary_ebitda_slope", "volume", "company_units", "naive_ebitda"}
 TWO = {"share_price", "eps", "fcf_breakeven", "dividend_breakeven",
        "implied_benchmark", "unit_sales", "unit_cash_cost", "unit_dda", "price",
-       "fcf_per_share", "beta", "beta_r2", "model_elasticity", "float_check"}
+       "fcf_per_share", "beta", "beta_r2", "model_elasticity", "float_check",
+       "sales_fixed", "sales_slope", "ebitda_fixed", "ebitda_slope", "fit_r2",
+       "realized_price"}
 ONE = {"pe", "ev_ebitda", "median_ev_ebitda", "multiple"}
 # Benchmark prices: a gas price needs three decimals.
 THREE = {"benchmark", "benchmark_price"}
@@ -77,6 +89,9 @@ def number_format(column: str) -> str | None:
 
 def _stack(valuations: list[model.Valuation], frame) -> pd.DataFrame:
     parts = [frame(v).assign(ticker=v.company.ticker) for v in valuations]
+    parts = [p for p in parts if len(p)]          # an LNG exporter has no products
+    if not parts:
+        return pd.DataFrame(columns=["ticker"])
     out = pd.concat(parts, ignore_index=True)
     return out[["ticker", *[c for c in out.columns if c != "ticker"]]]
 
@@ -85,6 +100,9 @@ def tables(valuations: list[model.Valuation]) -> dict[str, pd.DataFrame]:
     return {
         "Summary": pd.DataFrame([v.row() for v in valuations]),
         "Drivers": _stack(valuations, model.drivers_frame),
+        "Products": _stack(valuations, lambda v: v.products.reset_index().rename(
+            columns={"benchmark_price": "benchmark_price_avg"}) if len(v.products)
+            else pd.DataFrame()),
         "Sensitivity": _stack(valuations, lambda v: v.grid[[
             "multiple", "price", "sales", "ebitda", "net_income", "eps", "fcf_to_equity",
             "fcf_per_share"]]),
@@ -102,10 +120,15 @@ def notes(generated: datetime) -> pd.DataFrame:
         ("Data", "Financials from the companies' 10-K and 10-Q filings (SEC XBRL company "
          "facts). Share and benchmark prices: daily closes. Nothing is simulated."),
         ("Generated (UTC)", generated.isoformat(timespec="seconds")),
-        ("Drivers", "From the latest full fiscal year. Realization: sales per unit of "
-         "production over the benchmark's average front-month price that year (WTI per boe, "
-         "Henry Hub per mcfe). Cash cost per unit: everything between sales after "
-         "production tax and EBITDA."),
+        ("Drivers", "Producers: from the latest full fiscal year. Realization: sales per "
+         "unit of production over the benchmark's average front-month price that year. "
+         "Where the 10-K splits sales and production by product, each product has its own "
+         "realization: oil and NGL against WTI, gas against Henry Hub; products on the "
+         "other benchmark are held at its price today. Cash cost per unit: everything "
+         "between sales after production tax and EBITDA."),
+        ("LNG exporter", "It does not tag the volumes it sells, so its sales and EBITDA are "
+         "fitted as straight lines against Henry Hub's annual average over the years from "
+         "fit_from. The fit's R² is reported; a high R² does not make Henry Hub the cause."),
         ("Forecast", "One year at today's front-month price with production held at the "
          "latest year. No futures curve is stored, so the front month stands in for it."),
         ("EBITDA", "Operating income plus DD&A and impairments, less hedging gains the "
@@ -117,8 +140,10 @@ def notes(generated: datetime) -> pd.DataFrame:
         ("Elasticity", "Model: % change in the share price for a 1% move in the benchmark if "
          "the price moved permanently and EV/EBITDA held. Market: the slope of daily share "
          f"returns on benchmark returns over the last {model.BETA_SESSIONS} sessions."),
-        ("Backtest", "Each year predicted from the previous year's drivers, given that "
-         "year's actual price and production, against repeating last year's EBITDA."),
+        ("Backtest", "Each year predicted from the years before, given that year's actual "
+         "price (and production): producers from the previous year's drivers, the LNG "
+         "exporter from lines fitted to the earlier years. Against repeating last year's "
+         "EBITDA."),
         ("Data checks", "Production units are checked against sales and corrected only "
          "when one power of a thousand fits; share price history is checked against the "
          "public float each 10-K reports. Every correction or exclusion is listed."),

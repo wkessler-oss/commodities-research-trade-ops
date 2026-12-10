@@ -15,6 +15,7 @@ from commodity_platform.config import load_catalog
 from commodity_platform.dashboard import charts, tables
 from commodity_platform.dashboard import data as dd
 from commodity_platform.dashboard import desk as dk
+from commodity_platform.dashboard import research_view as rs
 from commodity_platform.dashboard import risk_view as rv
 from commodity_platform.dashboard import tca_view as tv
 from commodity_platform.execution import report as exec_report
@@ -582,8 +583,10 @@ def run_app(monkeypatch, path) -> AppTest:
 def test_page_renders_every_tab(monkeypatch, store):
     at = run_app(monkeypatch, store)
     assert not at.exception
-    assert [t.label for t in at.tabs] == ["Markets", "Fundamentals", "Trades", "Execution",
-                                          "Risk", "Breaks", "Data quality"]
+    assert [t.label for t in at.tabs] == ["Markets", "Fundamentals", "Research", "Trades",
+                                          "Execution", "Risk", "Breaks", "Data quality"]
+    # No SEC filings in this store: the Research tab says what to run.
+    assert any("run `uv run cplat refresh`" in i.value for i in at.info)
     labels = [m.label for m in at.metric]
     assert {"WTI", "Brent", "Henry Hub gas", "Errors", "Warnings"} <= set(labels)
     assert len(at.dataframe) >= 7
@@ -672,3 +675,76 @@ def test_risk_tab_before_a_risk_run(monkeypatch, tmp_path):
     assert not at.exception
     assert any("No risk run yet" in i.value for i in at.info)
     assert "Outliers" in {m.label for m in at.metric}      # execution needs no stored run
+
+
+
+# --- research -------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def research_store(tmp_path_factory):
+    """A store with synthetic SEC facts for every company in the catalog, and the oil
+    producer's 10-K split by product."""
+    import test_equity as te
+
+    path = tmp_path_factory.mktemp("research") / "platform.db"
+    catalog = load_catalog()
+    conn = db.connect(path)
+    db.init(conn, catalog)
+    seed(conn, catalog)
+    for company in catalog.companies:
+        te.load(conn, company)
+    te.filing(conn, next(c for c in catalog.companies if c.unit == "boe"))
+    conn.close()
+    return path
+
+
+@pytest.fixture(scope="module")
+def research(research_store):
+    conn = dd.connect_read_only(research_store)
+    yield rs.load(conn, load_catalog())
+    conn.close()
+
+
+def test_research_views(research):
+    from dataclasses import replace
+
+    assert research.error is None
+    assert set(rs.summary(research).ticker) == {c.ticker for c in load_catalog().companies}
+    oil = next(v for v in research.valuations if v.drivers.method == "by product")
+    curve = rs.curve(oil)
+    assert list(curve.columns) == ["EPS", "FCF per share"]
+    assert curve.index[0] == pytest.approx(0.4 * oil.market["benchmark_price"])
+    # Straight lines: equal steps in price, equal steps in EPS.
+    assert np.allclose(np.diff(curve.EPS, 2), 0, atol=1e-9)
+    marks = rs.markers(oil)
+    assert "Today" in set(marks.marker)
+    assert marks.price.between(curve.index.min(), curve.index.max()).all()
+    lines = rs.backtest_lines(oil)
+    test = oil.backtest
+    assert lines["Last year repeated"].iloc[1:].tolist() == pytest.approx(
+        (test.ebitda.iloc[:-1] / 1e9).tolist())
+    row, labels = rs.driver_card(oil)
+    assert labels["unit_dda"] == "Depletion (USD per boe)" and "fit_r2" not in row
+    lng = next(v for v in research.valuations if v.drivers.method == "fitted")
+    row, labels = rs.driver_card(lng)
+    assert "production" not in row and row["sales_slope"].endswith("bn")
+    mine = rs.checks(research, oil.company.ticker)
+    assert set(mine.columns) == {"year", "check", "detail"}
+    every = research.sheets["Data checks"]
+    assert len(mine) == (every.ticker == oil.company.ticker).sum() < len(every)
+    book = load_workbook(io.BytesIO(rs.workbook(research, NOW)))
+    assert "Products" in book.sheetnames
+    assert rs.load(None, replace(load_catalog(), companies=())) is None
+
+
+def test_research_tab(monkeypatch, research_store, research):
+    at = run_app(monkeypatch, research_store)
+    assert not at.exception
+    labels = {m.label for m in at.metric}
+    assert {"Share price", "P/E", "FCF yield", "FCF breakeven"} <= labels
+    for v in research.valuations:
+        at.segmented_control(key="research_company").set_value(v.company.ticker).run()
+        assert not at.exception
+    fitted = next(v for v in research.valuations if v.drivers.method == "fitted")
+    assert any(f"R² {fitted.drivers.fit_r2:.2f}" in c.value for c in at.caption)

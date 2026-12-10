@@ -43,7 +43,7 @@ def fact(val, end, start=None, form="10-K", filed=None, accn=None):
 
 def payload(company, bench: pd.Series, *, production_unit=None, production_scale=1.0,
             hedges=0.0, impairment=0.0, float_ratio=1.0, share_px=None, extra=None,
-            realization=lambda year: REALIZATION):
+            realization=lambda year: REALIZATION, cost_hedges=0.0):
     """Company facts for YEARS built from fixed drivers and the stored benchmark prices."""
     unit = production_unit or ("Boe" if company.unit == "boe" else "Mcfe")
     tags: dict[str, dict] = {}
@@ -61,9 +61,12 @@ def payload(company, bench: pd.Series, *, production_unit=None, production_scale
         put(company.revenue, sales + hedges, end, start)
         if company.hedges_in_revenue:
             put(company.hedges_in_revenue, hedges, end, start)
+        if company.hedges_in_costs:
+            put(company.hedges_in_costs, cost_hedges, end, start)
         put("ProvedDevelopedAndUndevelopedReserveProductionEnergy",
             VOLUME / production_scale, end, start, unit, "srt")
-        put("OperatingIncomeLoss", ebitda - dda - impairment + hedges, end, start)
+        put("OperatingIncomeLoss", ebitda - dda - impairment + hedges + cost_hedges, end,
+            start)
         put("DepreciationDepletionAndAmortization", dda, end, start)
         put("ProductionTaxExpense", sales * PROD_TAX, end, start)
         for tag in company.impairments:
@@ -277,8 +280,10 @@ def test_drivers_reproduce_the_year_they_came_from(store):
 
 
 def test_forecast_by_hand():
-    d = model.Drivers(year=2025, production=100.0, realization=0.5, production_tax_rate=0.1,
-                      unit_cash_cost=5.0, unit_dda=10.0, interest=50.0, tax_rate=0.25,
+    # Realization 0.5, production tax 10%, cash cost 5 per unit, as linear terms.
+    d = model.Drivers(year=2025, method="one realization", production=100.0,
+                      sales_fixed=0.0, sales_slope=0.5, ebitda_fixed=-5.0,
+                      ebitda_slope=0.45, unit_dda=10.0, interest=50.0, tax_rate=0.25,
                       minority_share=0.2, capex=300.0, dividends=40.0, shares=10.0)
     out = model.forecast(d, 80.0)
     # sales 4000; EBITDA 3600 - 500; EBIT 3100 - 1000; pretax 2050; net 1537.5 x 0.8.
@@ -388,8 +393,8 @@ def test_model_command_writes_the_workbook(store, catalog, tmp_path):
     out = tmp_path / "model.xlsx"
     assert cli.cmd_model(store, both, type("A", (), {"out": out})()) == 0
     book = load_workbook(out)
-    assert book.sheetnames == ["Notes", "Summary", "Drivers", "Sensitivity", "Backtest",
-                               "Multiples", "History", "Data checks"]
+    assert book.sheetnames == ["Notes", "Summary", "Drivers", "Products", "Sensitivity",
+                               "Backtest", "Multiples", "History", "Data checks"]
     assert book["Summary"].max_row == 3
     sheets = report.tables(model.run(store, both))
     assert sheets["Summary"].ticker.tolist() == ["XOIL", "XGAS"]
@@ -404,7 +409,8 @@ def test_model_command_without_facts(store, catalog, capsys):
 
 def test_catalog_companies(tmp_path):
     catalog = load_catalog()
-    assert {c.ticker for c in catalog.companies} == {"FANG", "EQT"}
+    assert {(c.ticker, c.kind) for c in catalog.companies} == {
+        ("FANG", "producer"), ("EQT", "producer"), ("LNG", "lng")}
     text = (tmp_path / "c.toml")
     base = CATALOG_PATH.read_text()
     text.write_text(base.replace('benchmark = "NG"             # Appalachian',
@@ -414,6 +420,12 @@ def test_catalog_companies(tmp_path):
     text.write_text(base.replace('unit = "mcfe"', 'unit = "tonnes"'))
     with pytest.raises(ValueError, match="production unit"):
         load_catalog(text)
+    text.write_text(base.replace('kind = "lng"', 'kind = "refiner"'))
+    with pytest.raises(ValueError, match="kind must be one of"):
+        load_catalog(text)
+    text.write_text(base.replace("fit_from = 2020", ""))
+    with pytest.raises(ValueError, match="needs fit_from"):
+        load_catalog(text)
 
 
 def test_the_sec_contact_comes_from_the_environment(monkeypatch):
@@ -422,3 +434,283 @@ def test_the_sec_contact_comes_from_the_environment(monkeypatch):
     monkeypatch.setenv(sec.CONTACT_ENV, "  someone@example.com ")
     assert sec.user_agent() == f"{sec.USER_AGENT} someone@example.com"
     assert sec.has_contact()
+
+
+
+# --- the 10-K's own file --------------------------------------------------------------
+
+LNG = Company(ticker="XLNG", cik=3, name="Test LNG", benchmark="NG", kind="lng",
+              revenue="Revenues", capex="PaymentsToAcquirePropertyPlantAndEquipment",
+              hedges_in_costs="DerivativeInstrumentsNotDesignatedAsHedgingInstruments"
+              "GainLossNet", fit_from=2020)
+
+def context(cid, start, end, *dims):
+    """An XBRL context: a period and up to any number of (axis, member) dimensions."""
+    members = "".join(f'<xbrldi:explicitMember dimension="{a}">{m}</xbrldi:explicitMember>'
+                      for a, m in dims)
+    segment = f"<segment>{members}</segment>" if dims else ""
+    period = (f"<startDate>{start}</startDate><endDate>{end}</endDate>" if start
+              else f"<instant>{end}</instant>")
+    return (f'<context id="{cid}"><entity><identifier scheme="x">1</identifier>{segment}'
+            f"</entity><period>{period}</period></context>")
+
+
+def value(tag, cid, unit, val):
+    return f'<{tag} contextRef="{cid}" unitRef="{unit}">{val}</{tag}>'
+
+
+OIL_DIM = ("srt:ProductOrServiceAxis", "x:OilMember")
+REV = "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax"
+INSTANCE = (
+    '<?xml version="1.0" encoding="utf-8"?>'
+    '<xbrl xmlns="http://www.xbrl.org/2003/instance" xmlns:xbrldi="http://xbrl.org/2006/xbrldi"'
+    ' xmlns:us-gaap="http://fasb.org/us-gaap/2025" xmlns:srt="http://fasb.org/srt/2025"'
+    ' xmlns:iso4217="http://www.xbrl.org/2003/iso4217">'
+    + context("FY", "2025-01-01", "2025-12-31")
+    + context("FY_oil", "2025-01-01", "2025-12-31", OIL_DIM)
+    + context("FY_oil_basin", "2025-01-01", "2025-12-31", OIL_DIM, ("x:BasinAxis", "x:West"))
+    + context("Q4_oil", "2025-10-01", "2025-12-31", OIL_DIM)
+    + context("FY_gasvol", "2025-01-01", "2025-12-31",
+              ("srt:ReserveQuantitiesByTypeOfReserveAxis", "srt:NaturalGasReservesMember"))
+    + context("END", None, "2025-12-31")
+    + '<unit id="usd"><measure>iso4217:USD</measure></unit>'
+    + '<unit id="mmcf"><measure>x:MMcf</measure></unit>'
+    + value(REV, "FY_oil", "usd", 900) + value(REV, "FY", "usd", 1000)
+    + value(REV, "FY_oil_basin", "usd", 400) + value(REV, "Q4_oil", "usd", 250)
+    + value("srt:ProvedDevelopedAndUndevelopedReservesProduction", "FY_gasvol", "mmcf", 7000)
+    + value("us-gaap:LongTermDebt", "END", "usd", 5)
+    + value("us-gaap:OperatingIncomeLoss", "FY", "usd", 77)
+    + "</xbrl>").encode()
+
+
+def test_parse_filing_keeps_full_year_figures_by_at_most_one_dimension():
+    rows = sec.parse_filing(INSTANCE, OIL, "0000000001-26-000001", "2026-02-20")
+    got = {(r["tag"], r["axis"], r["member"], r["unit"], r["val"]) for r in rows}
+    assert got == {
+        ("RevenueFromContractWithCustomerExcludingAssessedTax", "ProductOrServiceAxis",
+         "OilMember", "USD", 900.0),
+        ("RevenueFromContractWithCustomerExcludingAssessedTax", "", "", "USD", 1000.0),
+        ("ProvedDevelopedAndUndevelopedReservesProduction",
+         "ReserveQuantitiesByTypeOfReserveAxis", "NaturalGasReservesMember", "MMcf", 7000.0)}
+    assert {r["accn"] for r in rows} == {"0000000001-26-000001"}
+    with pytest.raises(ValueError, match="no product figures"):
+        sec.parse_filing(INSTANCE.replace(b"2025-01-01", b"2025-07-01"), OIL, "a", "b")
+
+
+def test_latest_10k_and_the_contact_requirement(monkeypatch):
+    recent = {"form": ["10-Q", "10-K", "8-K", "10-K"],
+              "accessionNumber": ["q", "old", "e", "new"],
+              "filingDate": ["2026-11-01", "2025-02-20", "2026-12-01", "2026-02-20"]}
+    assert sec.latest_10k({"filings": {"recent": recent}}) == ("new", "2026-02-20")
+    with pytest.raises(ValueError, match="no 10-K"):
+        sec.latest_10k({"filings": {"recent": {"form": [], "accessionNumber": [],
+                                               "filingDate": []}}})
+    monkeypatch.delenv(sec.CONTACT_ENV, raising=False)
+    with pytest.raises(ValueError, match="set SEC_CONTACT"):
+        sec.fetch_filing(None, OIL)
+
+
+def test_load_filing_follows_the_archive(monkeypatch):
+    monkeypatch.setenv(sec.CONTACT_ENV, "someone@example.com")
+    pages = {
+        sec.SUBMISSIONS_URL.format(cik=1): {"filings": {"recent": {
+            "form": ["10-K"], "accessionNumber": ["0000000001-26-000001"],
+            "filingDate": ["2026-02-20"]}}},
+        sec.ARCHIVE_URL.format(cik=1, folder="000000000126000001", name="index.json"):
+            {"directory": {"item": [{"name": "x-20251231_htm.xml"}, {"name": "x.htm"}]}},
+        sec.ARCHIVE_URL.format(cik=1, folder="000000000126000001",
+                               name="x-20251231_htm.xml"): INSTANCE,
+    }
+    sent = []
+
+    class Session:
+        def get(self, url, timeout, headers):
+            sent.append(headers["User-Agent"])
+            body = pages[url]
+            return type("R", (), {"raise_for_status": lambda s: None,
+                                  "json": lambda s: body, "content": body})()
+
+    rows = sec.load_filing(Session(), OIL)
+    assert len(rows) == 3 and rows[0]["filed"] == "2026-02-20"
+    assert set(sent) == {f"{sec.USER_AGENT} someone@example.com"}
+
+
+def test_filing_jobs_run_only_with_a_contact(monkeypatch, catalog):
+    from datetime import UTC, datetime
+
+    from commodity_platform.ingestion import runner
+    monkeypatch.delenv(sec.CONTACT_ENV, raising=False)
+    made = {d.table for d, _, _ in runner.jobs(catalog, None, datetime.now(UTC))}
+    assert "sec_filing_facts" not in made
+    monkeypatch.setenv(sec.CONTACT_ENV, "someone@example.com")
+    made = [(d.table, e) for d, e, _ in runner.jobs(catalog, None, datetime.now(UTC))]
+    assert {e for t, e in made if t == "sec_filing_facts"} == {
+        c.ticker for c in catalog.companies}
+
+
+# --- by product -----------------------------------------------------------------------
+
+# Volumes per unit of the company's production, realizations against each benchmark.
+SPLIT = {"oil": (0.5, 0.95), "ngl": (0.2, 0.3), "gas": (0.3, 0.4)}
+VOLUME_TAG = "ProvedDevelopedAndUndevelopedReservesProduction"
+REVENUE_TAG = "RevenueFromContractWithCustomerExcludingAssessedTax"
+
+
+def filing(conn, company, year=2025, scale=1.0, split=SPLIT, revenue=True, total=True,
+           total_volume=VOLUME):
+    """The year's products as the 10-K tags them: volumes labelled in thousands (MBbls,
+    MMcf), and sales per product plus their total. scale=1e3 puts plain barrels and mcf
+    under those labels, as one real filing does."""
+    avg = {s: fx.benchmark_by_year(conn, s)[year] for s in ("CL", "NG")}
+    members = {"oil": ("CrudeOilMember", "OilExplorationandProductionMember", "MBbls"),
+               "ngl": ("NaturalGasLiquidsReservesMember", "NaturalGasLiquidsProductionMember",
+                       "MBbls"),
+               "gas": ("NaturalGasReservesMember", "NaturalGasProductionMember", "MMcf")}
+    rows, sales_total = [], 0.0
+
+    def add(tag, unit, axis, member, val):
+        key = f"{tag}:{unit}:{axis}:{member}:{year}"
+        rows.append({"fact_key": key, "val": val, "tag": tag, "unit": unit, "axis": axis,
+                     "member": member, "period_start": f"{year}-01-01",
+                     "period_end": f"{year}-12-31", "accn": "a", "filed": f"{year + 1}-02-20"})
+
+    for product, (share, realization) in split.items():
+        units = total_volume * share * (6 if product == "gas" else 1)    # mcf or bbl
+        if company.unit == "mcfe":
+            units = total_volume * share / (1 if product == "gas" else 6)
+        bench = avg[fx.PRODUCT_BENCHMARK[product]]
+        sales = units * realization * bench
+        sales_total += sales
+        volume_member, revenue_member, unit = members[product]
+        add(VOLUME_TAG, unit, "ReserveQuantitiesByTypeOfReserveAxis", volume_member,
+            units / 1e3 * scale)
+        if revenue:
+            add(REVENUE_TAG, "USD", "ProductOrServiceAxis", revenue_member, sales)
+    if total:
+        add(REVENUE_TAG, "USD", "ProductOrServiceAxis", "OilAndGasMember", sales_total)
+    db.upsert(conn, db.SEC_FILING_FACTS, company.ticker, rows, NOW)
+    return avg, sales_total
+
+
+def test_products_split_sales_and_volumes(store):
+    load(store, OIL)
+    avg, total = filing(store, OIL)
+    f = fx.load(store, OIL)
+    h = fx.history(store, f)
+    assert h.sales[2025] == pytest.approx(total) and h.sales_source[2025].startswith("10-K")
+    assert h.sales_source[2024] == "company facts"
+    split = fx.products(store, f, 2025, h.production[2025])
+    assert list(split.index) == ["oil", "ngl", "gas"]
+    assert split.realization.tolist() == pytest.approx([0.95, 0.3, 0.4])
+    assert split.share.tolist() == pytest.approx([0.5, 0.2, 0.3])
+    assert split.loc["gas", "volume"] == pytest.approx(VOLUME * 0.3 * 6)
+    assert not f.findings
+
+
+def test_mislabeled_product_volumes_are_rescaled(store):
+    load(store, OIL)
+    filing(store, OIL, scale=1e3)       # thousands of barrels holding barrels
+    f = fx.load(store, OIL)
+    split = fx.products(store, f, 2025, VOLUME)
+    assert split.realization.tolist() == pytest.approx([0.95, 0.3, 0.4])
+    notes = [x["detail"] for x in f.findings if x["check"] == "product volume"]
+    assert len(notes) == 3 and all("scaled by 1e-3" in n for n in notes)
+
+
+def test_product_volumes_too_small_are_rescaled_up(store):
+    load(store, OIL)
+    filing(store, OIL, scale=1e-3)      # labelled thousands, but given in millions
+    f = fx.load(store, OIL)
+    split = fx.products(store, f, 2025, VOLUME)
+    assert split.realization.tolist() == pytest.approx([0.95, 0.3, 0.4])
+    assert all("scaled by 1e+3" in x["detail"] for x in f.findings)
+
+
+def test_fit_by_hand():
+    x = pd.Series([1.0, 2.0, 3.0, 4.0])
+    y = pd.Series([3.0, 5.0, 8.0, 9.0])           # least squares: 1.0 + 2.1x
+    intercept, slope, r2 = model.fit(x, y)
+    assert intercept == pytest.approx(1.0) and slope == pytest.approx(2.1)
+    assert r2 == pytest.approx(1 - 0.7 / 22.75)   # residuals -0.1, -0.2, 0.7, -0.4
+
+
+def test_products_that_do_not_add_up_are_reported(store):
+    load(store, OIL)
+    filing(store, OIL, total_volume=VOLUME * 1.1)
+    f = fx.load(store, OIL)
+    fx.products(store, f, 2025, VOLUME)
+    assert any("add up to" in x["detail"] for x in f.findings)
+
+
+def test_without_sales_by_product_one_realization_is_used(store, catalog):
+    load(store, GAS)
+    filing(store, GAS, revenue=False, total=False)
+    v = model.value(store, replace(catalog, companies=(GAS,)), GAS)
+    assert v.drivers.method == "one realization" and v.products.sales.isna().all()
+    assert any(x["check"] == "product sales" for x in v.findings)
+
+
+def test_drivers_by_product_reproduce_the_year(store):
+    load(store, OIL)
+    avg, total = filing(store, OIL)
+    f = fx.load(store, OIL)
+    h = fx.history(store, f)
+    split = fx.products(store, f, 2025, h.production[2025])
+    d = model.drivers(h, SHARES, split=split, benchmark="CL", today=avg)
+    assert d.method == "by product" and d.secondary_benchmark == "NG"
+    out = model.forecast(d, avg["CL"])
+    assert out["sales"] == pytest.approx(h.sales[2025])
+    assert out["ebitda"] == pytest.approx(h.ebitda[2025])
+    # WTI drives oil and NGL; Henry Hub drives gas, held at today's price.
+    assert d.sales_slope == pytest.approx(0.5 * 0.95 + 0.2 * 0.3)
+    assert d.sales_fixed == pytest.approx(0.3 * 6 * 0.4 * avg["NG"])
+    tax = h.production_tax_rate[2025]
+    assert d.secondary_ebitda_slope == pytest.approx(VOLUME * 0.3 * 6 * 0.4 * (1 - tax))
+    higher = model.drivers(h, SHARES, split=split, benchmark="CL",
+                           today={**avg, "NG": avg["NG"] + 1})
+    assert (model.forecast(higher, avg["CL"])["ebitda"] - out["ebitda"]
+            == pytest.approx(d.secondary_ebitda_slope))
+
+
+def test_without_the_10k_file_the_model_says_so(store, catalog):
+    load(store, OIL)
+    v = model.value(store, replace(catalog, companies=(OIL,)), OIL)
+    assert v.drivers.method == "one realization" and v.products.empty
+    assert any(x["check"] == "product split" and "SEC_CONTACT" in x["detail"]
+               for x in v.findings)
+
+
+# --- the LNG exporter -----------------------------------------------------------------
+
+
+def test_hedges_in_costs_leave_sales_alone(store):
+    f, bench, _ = load(store, LNG, cost_hedges=4e8)
+    h = fx.history(store, f)
+    sales = VOLUME * REALIZATION * bench.reindex(h.index)
+    assert h.sales.tolist() == pytest.approx(sales.tolist())
+    assert h.ebitda.tolist() == pytest.approx((sales * (1 - PROD_TAX)
+                                               - VOLUME * COST).tolist())
+    assert h.production.isna().all()
+    assert not any(x["check"] == "production" for x in f.findings)
+
+
+def test_lng_lines_are_fitted_from_fit_from(store, catalog):
+    f, bench, _ = load(store, LNG)
+    h = fx.history(store, f)
+    d = model.fitted(h, SHARES, 2020)
+    # Sales and EBITDA are exact lines in the benchmark here, so the fit is exact.
+    assert d.sales_slope == pytest.approx(VOLUME * REALIZATION)
+    assert d.sales_fixed == pytest.approx(0, abs=1e-3)
+    assert d.ebitda_slope == pytest.approx(VOLUME * REALIZATION * (1 - PROD_TAX))
+    assert d.ebitda_fixed == pytest.approx(-VOLUME * COST)
+    assert d.fit_r2 == pytest.approx(1.0) and d.production == 1 and d.method == "fitted"
+    with pytest.raises(ValueError, match="need 3 years"):
+        model.fitted(h, SHARES, 2024)
+    test = model.backtest(h, since=2020)
+    assert test.year.tolist() == [2023, 2024, 2025]
+    assert test.ebitda_error.abs().max() < 1e-9
+    assert test.naive_ebitda.tolist() == pytest.approx(h.ebitda.loc[2022:2024].tolist())
+    v = model.value(store, replace(catalog, companies=(LNG,)), LNG)
+    assert v.drivers.method == "fitted" and v.products.empty
+    assert v.market["ebitda"] == pytest.approx(
+        d.ebitda_fixed + d.ebitda_slope * v.market["benchmark_price"])

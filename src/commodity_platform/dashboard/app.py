@@ -1,5 +1,6 @@
-"""Streamlit dashboard: markets, fundamentals, the simulated desk with its execution
-quality, risk and reconciliation, and data quality. Run with `cplat dashboard`.
+"""Streamlit dashboard: markets, fundamentals, research on listed energy companies, the
+simulated desk with its execution quality, risk and reconciliation, and data quality.
+Run with `cplat dashboard`.
 
 It reads the same SQLite store as the command line and never changes stored data, except
 for the first-run download offered when the store is empty. The Trades, Execution, Risk
@@ -19,8 +20,10 @@ from commodity_platform.config import db_path, load_catalog
 from commodity_platform.dashboard import charts, tables
 from commodity_platform.dashboard import data as dd
 from commodity_platform.dashboard import desk as dk
+from commodity_platform.dashboard import research_view as rs
 from commodity_platform.dashboard import risk_view as rv
 from commodity_platform.dashboard import tca_view as tv
+from commodity_platform.equity import report as equity_report
 from commodity_platform.execution import report as exec_report
 from commodity_platform.execution import tca
 from commodity_platform.ingestion.runner import refresh
@@ -60,6 +63,20 @@ def desk_snapshot(path: str, modified: float) -> dk.Desk | None:
 @st.cache_data(show_spinner=False, max_entries=2)
 def recon_workbook(path: str, modified: float) -> bytes:
     return dk.workbook(desk_snapshot(path, modified), datetime.now(UTC))
+
+
+@st.cache_data(show_spinner="Running the company models...", max_entries=4)
+def research_snapshot(path: str, modified: float) -> rs.Research | None:
+    conn = dd.connect_read_only(Path(path))
+    try:
+        return rs.load(conn, load_catalog())
+    finally:
+        conn.close()
+
+
+@st.cache_data(show_spinner=False, max_entries=2)
+def research_workbook(path: str, modified: float) -> bytes:
+    return rs.workbook(research_snapshot(path, modified), datetime.now(UTC))
 
 
 @st.cache_data(show_spinner="Measuring execution quality...", max_entries=4)
@@ -162,8 +179,9 @@ def sidebar(latest: date) -> date | None:
     st.sidebar.divider()
     st.sidebar.caption(
         "Market and fundamental data are real: US Energy Information Administration and "
-        "Yahoo Finance. The Trades, Execution, Risk and Breaks tabs are simulated: "
-        "synthetic trades, priced from that real data. The cutoff does not apply to them."
+        "Yahoo Finance. So is Research, from SEC filings; it always uses the latest. The "
+        "Trades, Execution, Risk and Breaks tabs are simulated: synthetic trades, priced "
+        "from that real data. The cutoff does not apply to them."
     )
     return as_of
 
@@ -297,6 +315,119 @@ def fundamentals(snap: dd.Snapshot, catalog) -> None:
         st.caption("The residual holds EIA's balancing item, supplemental fuels and base gas "
                    f"changes. It is not reconciled to a published figure "
                    f"(mean {gas.residual.mean():+.2f} bcf/d over the stored history).")
+
+
+BENCHMARK_NAME = {"CL": "WTI", "NG": "Henry Hub"}
+
+
+def research(r: rs.Research | None, path: Path) -> None:
+    st.caption("Real data throughout: financials from the companies' SEC filings, share "
+               "and benchmark prices from the market. The model and its checks are "
+               "described in the README.")
+    if r is None:
+        st.info("No companies in the catalog.")
+        return
+    if r.error:
+        st.info(f"{r.error}. The model needs SEC filings and share prices: run "
+                "`uv run cplat refresh`.")
+        return
+    text = rs.note()
+    if text:
+        with st.expander("Research note", expanded=True, icon=":material/description:"):
+            st.markdown(text)
+
+    st.subheader("Against the market")
+    table(rs.summary(r), labels=equity_report.LABELS)
+    st.caption("Forecast: one year at today's front-month price with production at the "
+               "latest year's. Implied: the benchmark price at which the company's median "
+               "EV/EBITDA over its last five year ends gives today's enterprise value. "
+               "Equity % per 1%: the model's if the move were permanent; the market's from "
+               "a year of daily returns.")
+
+    tickers = [v.company.ticker for v in r.valuations]
+    names = {v.company.ticker: f"{v.company.name} ({v.company.ticker})" for v in r.valuations}
+    ticker = st.segmented_control("Company", tickers, default=tickers[0], required=True,
+                                  format_func=names.get, key="research_company")
+    v = r.get(ticker)
+    m, d = v.market, v.drivers
+    bench = BENCHMARK_NAME.get(v.company.benchmark, v.company.benchmark)
+    gas = v.company.benchmark == "NG"
+    price_fmt = "$,.3f" if gas else "$,.2f"
+    cols = st.columns(5)
+    cols[0].metric("Share price", f"${m['share_price']:,.2f}",
+                   help=f"Close on {m['share_date']}. Market cap "
+                        f"${m['market_cap'] / 1e9:,.1f}bn, enterprise value "
+                        f"${m['ev'] / 1e9:,.1f}bn.")
+    cols[1].metric("P/E", f"{m['pe']:.1f}", help=f"On model EPS of ${m['eps']:.2f} at "
+                   f"{bench} {m['benchmark_price']:{price_fmt[1:]}}.")
+    cols[2].metric("FCF yield", f"{m['fcf_yield']:.1%}",
+                   help="Model free cash flow to shareholders over market cap.")
+    cols[3].metric(f"{bench} implied", f"${m['implied_benchmark']:{price_fmt[1:]}}",
+                   f"{m['implied_vs_today']:+.0%} vs today", delta_color="off",
+                   delta_arrow="off",
+                   help=f"At its median EV/EBITDA of {m['median_ev_ebitda']:.1f} over the "
+                        f"last five year ends. Today {m['benchmark_price']:{price_fmt[1:]}}.")
+    cols[4].metric("FCF breakeven", f"${m['fcf_breakeven']:{price_fmt[1:]}}",
+                   help=f"The {bench} price at which free cash flow to shareholders is "
+                        f"zero. It covers last year's dividend from "
+                        f"${m['dividend_breakeven']:{price_fmt[1:]}}.")
+
+    left, right = st.columns(2)
+    with left:
+        st.subheader(f"Earnings and cash flow across {bench} prices")
+        st.altair_chart(charts.price_curve(rs.curve(v), rs.markers(v), f"{bench} price",
+                                           "USD per share", x_fmt=price_fmt),
+                        width="stretch")
+        st.caption("One year at each price, everything else held. The lines are straight "
+                   "because the model is: sales and EBITDA move linearly with the price.")
+    with right:
+        st.subheader("Model against reported EBITDA")
+        lines = rs.backtest_lines(v)
+        if lines.empty:
+            st.caption("Not enough years to test.")
+        else:
+            st.altair_chart(charts.lines(lines, "USD billions", ",.2f", charts.named_scale(
+                list(lines.columns)), zero=True), width="stretch")
+            how = ("lines fitted to the earlier years" if d.method == "fitted"
+                   else "the previous year's drivers")
+            st.caption(f"Each year predicted from {how} at that year's actual price, against "
+                       "simply repeating last year's EBITDA.")
+
+    left, right = st.columns([2, 3])
+    with left:
+        st.markdown("**Drivers**")
+        row, labels = rs.driver_card(v)
+        card(row, labels={**equity_report.LABELS, **labels})
+    with right:
+        if len(v.products):
+            st.markdown(f"**By product, {d.year}**")
+            table(v.products.reset_index().drop(columns=["company_units"]).rename(
+                columns={"benchmark_price": "benchmark_price_avg"}),
+                labels=equity_report.LABELS)
+            st.caption("Realized price over the benchmark's average that year. Volumes from "
+                       "the reserves note, sales from the revenue note of the 10-K.")
+        if d.method == "fitted":
+            st.markdown("**The fit**")
+            st.caption(f"EBITDA = ${d.ebitda_fixed / 1e9:,.2f}bn + "
+                       f"${d.ebitda_slope / 1e9:,.2f}bn per $1 of {bench}, over "
+                       f"{v.company.fit_from}-{d.year}, R² {d.fit_r2:.2f}. The company does "
+                       "not tag its volumes, so the line is fitted to annual results. A good "
+                       "fit does not make the benchmark the cause: compare the market's "
+                       f"sensitivity, {m['beta']:.2f}% per 1%, with the model's "
+                       f"{m['model_elasticity']:.2f}%.")
+        st.markdown("**EV/EBITDA at past year ends**")
+        # "price" here is a share price; the trading tabs give that name four decimals.
+        table(v.multiples.rename(columns={"price": "share_price"}), labels=equity_report.LABELS,
+              stale=(~v.multiples.used.astype(bool)).to_numpy())
+        st.caption("Shaded: left out of the median, because price x shares disagrees with "
+                   "the public float the company reported.")
+    checks = rs.checks(r, ticker)
+    with st.expander(f"Data checks: {len(checks)} corrections or exclusions"):
+        table(checks, labels=equity_report.LABELS)
+    st.download_button(
+        "Download the model workbook", research_workbook(str(path), path.stat().st_mtime),
+        file_name=f"model_{m['share_date']}.xlsx", icon=":material/download:",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
 def trades(desk: dk.Desk | None, catalog) -> None:
@@ -795,13 +926,15 @@ def main() -> None:
                f"; newest stored date {latest}.")
     modified = path.stat().st_mtime
     desk = desk_snapshot(str(path), modified)
-    (tab_markets, tab_fundamentals, tab_trades, tab_execution, tab_risk, tab_breaks,
-     tab_quality) = st.tabs(["Markets", "Fundamentals", "Trades", "Execution", "Risk",
-                             "Breaks", "Data quality"])
+    (tab_markets, tab_fundamentals, tab_research, tab_trades, tab_execution, tab_risk,
+     tab_breaks, tab_quality) = st.tabs(["Markets", "Fundamentals", "Research", "Trades",
+                                         "Execution", "Risk", "Breaks", "Data quality"])
     with tab_markets:
         markets(snap, catalog)
     with tab_fundamentals:
         fundamentals(snap, catalog)
+    with tab_research:
+        research(research_snapshot(str(path), modified), path)
     with tab_trades:
         trades(desk, catalog)
     with tab_execution:
