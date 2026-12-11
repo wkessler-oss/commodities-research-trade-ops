@@ -11,7 +11,7 @@ import requests
 
 from .. import db
 from ..config import Catalog, Instrument
-from . import eia, market, sec
+from . import eia, market, options, sec
 from .http import make_session
 
 
@@ -41,13 +41,24 @@ def jobs(catalog: Catalog, session: requests.Session, now: datetime) -> Iterator
         yield db.HOURLY, i.symbol, lambda i=i: market.parse_hourly(
             market.fetch_hourly(session, i), i, now
         )
+    if catalog.companies:
+        rate = options.RATE
+        yield db.RATE_DAILY, rate.symbol, lambda: market.parse_daily(
+            market.fetch_daily(session, rate, start, now), rate, start, now
+        )
     for c in catalog.companies:
         yield db.SEC_FACTS, c.ticker, lambda c=c: sec.parse(sec.fetch(session, c), c)
+        yield db.EARNINGS, c.ticker, lambda c=c: sec.parse_releases(
+            sec.fetch_submissions(session, c), c
+        )
         if sec.has_contact():       # the SEC archive requires a contact
             yield db.SEC_FILING_FACTS, c.ticker, lambda c=c: sec.load_filing(session, c)
         shares = equity_instrument(c.ticker, c.name)
         yield db.EQUITY_DAILY, c.ticker, lambda s=shares: market.parse_daily(
             market.fetch_daily(session, s, start, now), s, start, now
+        )
+        yield db.OPTION_QUOTES, c.ticker, lambda c=c: options.parse(
+            options.fetch(session, c.ticker, now), c.ticker, now
         )
 
 

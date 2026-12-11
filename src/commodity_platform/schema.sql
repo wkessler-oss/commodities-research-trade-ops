@@ -107,6 +107,54 @@ CREATE TABLE IF NOT EXISTS equity_bars (
     PRIMARY KEY (ticker, trade_date)
 );
 
+-- Each 8-K that reports results of operations (item 2.02): when earnings came out.
+-- accepted_at is the SEC's acceptance time, in UTC.
+CREATE TABLE IF NOT EXISTS earnings_releases (
+    ticker TEXT NOT NULL,
+    accn TEXT NOT NULL,
+    filing_date TEXT NOT NULL,
+    accepted_at TEXT NOT NULL,
+    items TEXT NOT NULL,
+    first_seen_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (ticker, accn)
+);
+
+-- Option quotes on the modeled companies' shares, one snapshot per trading day: the
+-- chain as it stood when the refresh ran. quote_key is snapshot:expiry:right:strike.
+CREATE TABLE IF NOT EXISTS option_quotes (
+    ticker TEXT NOT NULL,
+    quote_key TEXT NOT NULL,
+    snapshot_date TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    underlying REAL NOT NULL,
+    expiry TEXT NOT NULL,
+    option_right TEXT NOT NULL CHECK (option_right IN ('C', 'P')),
+    strike REAL NOT NULL,
+    bid REAL,
+    ask REAL,
+    last REAL,
+    volume REAL,
+    open_interest REAL,
+    first_seen_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (ticker, quote_key)
+);
+CREATE INDEX IF NOT EXISTS option_quotes_day ON option_quotes (ticker, snapshot_date);
+
+-- Daily closes of reference interest rates, in percent (the 13-week Treasury bill).
+CREATE TABLE IF NOT EXISTS rate_bars (
+    series TEXT NOT NULL,
+    trade_date TEXT NOT NULL,
+    open REAL, high REAL, low REAL,
+    close REAL NOT NULL,
+    adj_close REAL,
+    volume REAL,
+    first_seen_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (series, trade_date)
+);
+
 -- Append-only audit trail: what a stored number was before the source changed it.
 CREATE TABLE IF NOT EXISTS revisions (
     id INTEGER PRIMARY KEY,

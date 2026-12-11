@@ -7,6 +7,7 @@ hover readout. Charts take wide frames indexed by date.
 from __future__ import annotations
 
 import altair as alt
+import numpy as np
 import pandas as pd
 
 # Categorical slots in a fixed, colour-vision-checked order.
@@ -330,3 +331,110 @@ def price_curve(wide: pd.DataFrame, marks: pd.DataFrame, x_title: str, y_title: 
             x="price:Q", y=alt.Y("row:Q", scale=None, axis=None), text="marker:N")
         layers += [rules, labels]
     return alt.layer(*layers).properties(height=HEIGHT)
+
+
+def _event_rule(day, label: str) -> list[alt.Chart]:
+    frame = pd.DataFrame({"date": [pd.Timestamp(day)], "label": [label]})
+    rule = alt.Chart(frame).mark_rule(color=MUTED, strokeDash=[5, 4]).encode(
+        x="date:T", tooltip=[alt.Tooltip("label:N", title="Marker"),
+                             alt.Tooltip("date:T", title="Date", format="%d %b %Y")])
+    text = alt.Chart(frame).mark_text(align="left", dx=4, dy=-4, fontSize=11,
+                                      color="#4a4a4a").encode(
+        x="date:T", y=alt.value(10), text="label:N")
+    return [rule, text]
+
+
+def term_structure(frame: pd.DataFrame, earnings_day, earnings_label: str) -> alt.LayerChart:
+    """At-the-money vol by expiry, a bar from the bid vol to the ask vol, coloured by
+    whether the expiry includes the next earnings."""
+    names = ["Before next earnings", "Includes next earnings"]
+    scale = named_scale(names)
+    base = alt.Chart(frame).encode(
+        x=alt.X("expiry:T", title="Expiry", axis=alt.Axis(format="%b %Y", labelOverlap=True)),
+        color=alt.Color("spans:N", title=None, scale=scale,
+                        legend=alt.Legend(orient="top", labelLimit=400, symbolOpacity=1)))
+    tooltip = [alt.Tooltip("expiry:T", title="Expiry", format="%d %b %Y"),
+               alt.Tooltip("days:Q", title="Days"),
+               alt.Tooltip("atm:Q", title="ATM vol", format=".1%"),
+               alt.Tooltip("atm_bid:Q", title="At the bid", format=".1%"),
+               alt.Tooltip("atm_ask:Q", title="At the ask", format=".1%")]
+    spread = base.mark_rule(strokeWidth=2, opacity=0.35).encode(
+        y=alt.Y("atm_bid:Q", title="Implied volatility", axis=alt.Axis(format=".0%"),
+                scale=alt.Scale(zero=False)), y2="atm_ask:Q", tooltip=tooltip)
+    line = base.mark_line(strokeWidth=1.5).encode(y="atm:Q", color=alt.value(MUTED))
+    dots = base.mark_point(size=80, filled=True, opacity=1).encode(y="atm:Q", tooltip=tooltip)
+    layers = [spread, line, dots]
+    if earnings_day is not None:
+        layers += _event_rule(earnings_day, earnings_label)
+    return alt.layer(*layers).properties(height=HEIGHT)
+
+
+def smile(frame: pd.DataFrame) -> alt.LayerChart:
+    """Quoted vols (midpoints, with bid-ask bars) and the fitted smile, by strike over
+    forward, for the expiries either side of earnings."""
+    names = list(dict.fromkeys(frame.expiry))
+    scale = named_scale(names)
+    base = alt.Chart(frame).encode(
+        x=alt.X("moneyness:Q", title="Strike / forward", axis=alt.Axis(format=".0%"),
+                scale=alt.Scale(zero=False)),
+        color=alt.Color("expiry:N", title=None, scale=scale,
+                        legend=alt.Legend(orient="top", labelLimit=400, symbolOpacity=1)))
+    tooltip = [alt.Tooltip("expiry:N", title="Expiry"),
+               alt.Tooltip("strike:Q", title="Strike", format=",.2f"),
+               alt.Tooltip("moneyness:Q", title="Strike / forward", format=".1%"),
+               alt.Tooltip("mid_vol:Q", title="Vol at mid", format=".1%"),
+               alt.Tooltip("bid_vol:Q", title="At the bid", format=".1%"),
+               alt.Tooltip("ask_vol:Q", title="At the ask", format=".1%")]
+    spread = base.mark_rule(strokeWidth=2, opacity=0.3).encode(
+        y=alt.Y("bid_vol:Q", title="Implied volatility", axis=alt.Axis(format=".0%"),
+                scale=alt.Scale(zero=False)), y2="ask_vol:Q", tooltip=tooltip)
+    dots = base.mark_point(size=50, filled=True).encode(y="mid_vol:Q", tooltip=tooltip)
+    fit = base.mark_line(strokeWidth=2).encode(y="fitted_vol:Q")
+    return alt.layer(spread, fit, dots).properties(height=HEIGHT)
+
+
+def earnings_moves(frame: pd.DataFrame, implied: float) -> alt.LayerChart:
+    """The share move on each past earnings day, with dashed lines at plus and minus the
+    move the options imply for the next one."""
+    order = frame.day.tolist()
+    data = frame.assign(direction=np.where(frame.move >= 0, "Up", "Down"))
+    bars = alt.Chart(data).mark_bar(cornerRadiusEnd=4).encode(
+        x=alt.X("day:N", sort=order, title=None, axis=alt.Axis(labelAngle=-45)),
+        y=alt.Y("move:Q", title="Move on the earnings day", axis=alt.Axis(format="+.0%")),
+        color=alt.Color("direction:N", title=None, legend=LEGEND, scale=alt.Scale(
+            domain=["Up", "Down"], range=[POSITIVE, NEGATIVE])),
+        tooltip=[alt.Tooltip("day:N", title="Earnings"),
+                 alt.Tooltip("move:Q", title="Move", format="+.1%"),
+                 alt.Tooltip("times_normal:Q", title="× ordinary day", format=".1f"),
+                 alt.Tooltip("volume_ratio:Q", title="Volume × usual", format=".1f"),
+                 alt.Tooltip("timing:N", title="Released")])
+    zero = alt.Chart(pd.DataFrame({"z": [0]})).mark_rule(color=MUTED).encode(y="z:Q")
+    layers = [bars, zero]
+    if np.isfinite(implied):
+        lines = pd.DataFrame({"y": [implied, -implied],
+                              "label": ["Implied for the next: +/-"] * 2})
+        layers.append(alt.Chart(lines).mark_rule(color="#4a4a4a", strokeDash=[5, 4]).encode(
+            y="y:Q", tooltip=[alt.Tooltip("label:N", title="Marker"),
+                              alt.Tooltip("y:Q", title="Size", format=".1%")]))
+    return alt.layer(*layers).properties(height=HEIGHT)
+
+
+def event_study(frame: pd.DataFrame, normal: float) -> alt.LayerChart:
+    """Median size of the daily move by session relative to earnings, with a dashed line
+    at an ordinary day."""
+    data = frame.assign(day=np.where(frame.offset == 0, "Earnings day", "Other days"))
+    bars = alt.Chart(data).mark_bar(cornerRadiusEnd=4).encode(
+        x=alt.X("offset:O", title="Sessions from the earnings day",
+                axis=alt.Axis(labelAngle=0)),
+        y=alt.Y("median_abs_move:Q", title="Median size of move",
+                axis=alt.Axis(format=".1%")),
+        color=alt.Color("day:N", title=None, legend=LEGEND,
+                        scale=named_scale(["Other days", "Earnings day"])),
+        tooltip=[alt.Tooltip("offset:O", title="Sessions from earnings"),
+                 alt.Tooltip("median_abs_move:Q", title="Median size", format=".2%"),
+                 alt.Tooltip("events:Q", title="Releases")])
+    rule = alt.Chart(pd.DataFrame({"y": [normal], "label": ["Ordinary day (median)"]})
+                     ).mark_rule(color="#4a4a4a", strokeDash=[5, 4]).encode(
+        y="y:Q", tooltip=[alt.Tooltip("label:N", title="Marker"),
+                          alt.Tooltip("y:Q", title="Size", format=".2%")])
+    return alt.layer(bars, rule).properties(height=HEIGHT)

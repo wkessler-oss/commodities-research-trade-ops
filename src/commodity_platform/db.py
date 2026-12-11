@@ -62,6 +62,25 @@ EQUITY_DAILY = Dataset(
     "equity_bars", "ticker", "trade_date", ("open", "high", "low", "close", "volume"),
     untracked=("adj_close",),
 )
+# The SEC lists a company's latest thousand or so filings, so old 8-Ks drop out of the
+# list as new ones arrive: no truncation guard.
+EARNINGS = Dataset(
+    "earnings_releases", "ticker", "accn", (),
+    untracked=("filing_date", "accepted_at", "items"),
+    guard_truncation=False,
+)
+# A snapshot is the chain as it stood when fetched; a later fetch the same day replaces
+# it and is not a revision. Only today's snapshot is sent, so no truncation guard.
+OPTION_QUOTES = Dataset(
+    "option_quotes", "ticker", "quote_key", (),
+    untracked=("snapshot_date", "fetched_at", "underlying", "expiry", "option_right",
+               "strike", "bid", "ask", "last", "volume", "open_interest"),
+    guard_truncation=False,
+)
+RATE_DAILY = Dataset(
+    "rate_bars", "series", "trade_date", ("open", "high", "low", "close"),
+    untracked=("volume", "adj_close"),
+)
 
 
 class TruncatedResponse(ValueError):

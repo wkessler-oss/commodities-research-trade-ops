@@ -23,6 +23,7 @@ from commodity_platform.dashboard import desk as dk
 from commodity_platform.dashboard import research_view as rs
 from commodity_platform.dashboard import risk_view as rv
 from commodity_platform.dashboard import tca_view as tv
+from commodity_platform.equity import options_report
 from commodity_platform.equity import report as equity_report
 from commodity_platform.execution import report as exec_report
 from commodity_platform.execution import tca
@@ -77,6 +78,11 @@ def research_snapshot(path: str, modified: float) -> rs.Research | None:
 @st.cache_data(show_spinner=False, max_entries=2)
 def research_workbook(path: str, modified: float) -> bytes:
     return rs.workbook(research_snapshot(path, modified), datetime.now(UTC))
+
+
+@st.cache_data(show_spinner=False, max_entries=2)
+def options_workbook(path: str, modified: float) -> bytes:
+    return rs.options_workbook(research_snapshot(path, modified), datetime.now(UTC))
 
 
 @st.cache_data(show_spinner="Measuring execution quality...", max_entries=4)
@@ -135,6 +141,12 @@ def pct(value: float) -> str | None:
     return None if pd.isna(value) else f"{value:+.1%}"
 
 
+def pct_plain(value: float, digits: int = 1, signed: bool = False) -> str:
+    if value is None or pd.isna(value):
+        return "–"
+    return f"{value:{'+' if signed else ''}.{digits}%}"
+
+
 def bps(value: float) -> str:
     return "–" if pd.isna(value) else f"{value:+.1f} bps"
 
@@ -179,7 +191,8 @@ def sidebar(latest: date) -> date | None:
     st.sidebar.divider()
     st.sidebar.caption(
         "Market and fundamental data are real: US Energy Information Administration and "
-        "Yahoo Finance. So is Research, from SEC filings; it always uses the latest. The "
+        "Yahoo Finance. So is Research, from SEC filings and Nasdaq's option quotes; it "
+        "always uses the latest. The "
         "Trades, Execution, Risk and Breaks tabs are simulated: synthetic trades, priced "
         "from that real data. The cutoff does not apply to them."
     )
@@ -421,12 +434,101 @@ def research(r: rs.Research | None, path: Path) -> None:
               stale=(~v.multiples.used.astype(bool)).to_numpy())
         st.caption("Shaded: left out of the median, because price x shares disagrees with "
                    "the public float the company reported.")
+    options_section(r, ticker, path)
+
     checks = rs.checks(r, ticker)
     with st.expander(f"Data checks: {len(checks)} corrections or exclusions"):
         table(checks, labels=equity_report.LABELS)
     st.download_button(
         "Download the model workbook", research_workbook(str(path), path.stat().st_mtime),
         file_name=f"model_{m['share_date']}.xlsx", icon=":material/download:",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+def options_section(r: rs.Research, ticker: str, path: Path) -> None:
+    st.subheader("Options around earnings")
+    if r.options_error or ticker not in r.options:
+        st.info(f"{r.options_error or 'No option quotes for ' + ticker}. Option quotes are "
+                "snapshotted by `uv run cplat refresh`.")
+        return
+    o = r.options[ticker]
+    row, e = o.row(), o.event
+    up = o.upcoming
+    st.caption(f"Real quotes as of {o.surface.day}, share price ${o.surface.spot:,.2f}. "
+               "The source keeps no history, so a snapshot is stored each trading day. "
+               "Volatilities are computed here from the bids and asks; the method is in the "
+               "README and the workbook's notes.")
+    cols = st.columns(5)
+    cols[0].metric("Next earnings (est.)", f"{up['reaction_day']:%d %b %Y}" if up else "–",
+                   help=(f"The release a year earlier ({up['based_on']}) plus 52 weeks; "
+                         f"released {up['timing']}." if up else "No release a year back."))
+    cols[1].metric("Implied earnings move", pct_plain(row["expected_move"]),
+                   help=f"Expected size of the earnings-day move, from the "
+                        f"{e['pre_expiry']} and {e['post_expiry']} expiries. At the bid "
+                        f"and ask: {pct_plain(row['expected_move_low'])} to "
+                        f"{pct_plain(row['expected_move_high'])}.")
+    cols[2].metric("Average past move", pct_plain(row["mean_past_move"]),
+                   help=f"Average size of the move on the last {row['past_events']} "
+                        "earnings days.")
+    cols[3].metric("ATM vol, before → after", f"{pct_plain(row['pre_atm'], 0)} → "
+                   f"{pct_plain(row['post_atm'], 0)}",
+                   help="At-the-money implied volatility of the expiries either side of "
+                        "the next earnings.")
+    cols[4].metric("25Δ risk reversal", pct_plain(row["post_rr25"], signed=True),
+                   help="25-delta call vol less 25-delta put vol, on the expiry after "
+                        "earnings. Negative: downside protection costs more than upside.")
+    if e["note"]:
+        st.caption(f"Earnings move: {e['note']}.")
+
+    left, right = st.columns(2)
+    with left:
+        st.markdown("**At-the-money volatility by expiry**")
+        st.altair_chart(charts.term_structure(
+            rs.term_points(o), up["reaction_day"] if up else None, "Next earnings (est.)"),
+            width="stretch")
+        st.caption("Bars run from the vol at the bid to the vol at the ask. Expiries "
+                   "quoted too wide to read are left out (see Data checks).")
+    with right:
+        st.markdown("**Smile either side of earnings**")
+        points = rs.smile_points(o)
+        if points.empty:
+            st.caption("No expiry on one side of the next earnings.")
+        else:
+            st.altair_chart(charts.smile(points), width="stretch")
+            st.caption("Out-of-the-money puts left of 100%, calls right. Line: the fitted "
+                       "smile.")
+    left, right = st.columns(2)
+    with left:
+        st.markdown("**The shares on past earnings days**")
+        moves = rs.past_moves(o)
+        if moves.empty:
+            st.caption("No past releases with share prices around them.")
+        else:
+            st.altair_chart(charts.earnings_moves(moves, row["expected_move"]),
+                            width="stretch")
+            st.caption("Close to close on the first session after each 8-K with results. "
+                       "Dashed: the size of move the options imply for the next.")
+    with right:
+        st.markdown("**Typical move around earnings**")
+        if o.study.empty:
+            st.caption("No past releases with share prices around them.")
+        else:
+            st.altair_chart(charts.event_study(o.study, float(o.moves.normal_move.median())),
+                            width="stretch")
+            st.caption(f"Median size of each session's move over "
+                       f"{int(o.study.events.max())} releases, against the median ordinary "
+                       "day before each.")
+    with st.expander(f"Term structure and skew: {len(o.term)} expiries"):
+        table(o.term, labels=options_report.LABELS)
+    if len(o.history) > 1:
+        st.markdown("**Snapshots so far**")
+        table(o.history, labels=options_report.LABELS)
+    checks = rs.option_checks(r, ticker)
+    with st.expander(f"Options data checks: {len(checks)} expiries left out or flagged"):
+        table(checks, labels=options_report.LABELS)
+    st.download_button(
+        "Download the options workbook", options_workbook(str(path), path.stat().st_mtime),
+        file_name=f"options_{o.surface.day}.xlsx", icon=":material/download:",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 

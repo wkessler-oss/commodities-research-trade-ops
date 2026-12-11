@@ -686,6 +686,7 @@ def research_store(tmp_path_factory):
     """A store with synthetic SEC facts for every company in the catalog, and the oil
     producer's 10-K split by product."""
     import test_equity as te
+    import test_options as to
 
     path = tmp_path_factory.mktemp("research") / "platform.db"
     catalog = load_catalog()
@@ -695,6 +696,8 @@ def research_store(tmp_path_factory):
     for company in catalog.companies:
         te.load(conn, company)
     te.filing(conn, next(c for c in catalog.companies if c.unit == "boe"))
+    for company in catalog.companies[:-1]:      # the last has no option quotes
+        to.put_market(conn, company.ticker, shares=False)
     conn.close()
     return path
 
@@ -736,6 +739,23 @@ def test_research_views(research):
     book = load_workbook(io.BytesIO(rs.workbook(research, NOW)))
     assert "Products" in book.sheetnames
     assert rs.load(None, replace(load_catalog(), companies=())) is None
+    # Options: every company with quotes, the expiries either side of earnings.
+    companies = load_catalog().companies
+    assert research.options_error is None
+    assert set(research.options) == {c.ticker for c in companies[:-1]}
+    o = research.options[companies[0].ticker]
+    term = rs.term_points(o)
+    assert term.spans.tolist() == ["Before next earnings"] * 2 + ["Includes next earnings"] * 2
+    smile = rs.smile_points(o)
+    assert smile.expiry.nunique() == 2 and smile.expiry.str.contains("before earnings").any()
+    assert smile.moneyness.between(0.5, 1.5).all()
+    moves = rs.past_moves(o)
+    assert len(moves) == min(12, len(o.moves)) and set(moves.columns) == {
+        "day", "move", "times_normal", "volume_ratio", "timing"}
+    assert set(rs.option_checks(research, companies[0].ticker).columns) == {"check",
+                                                                            "detail"}
+    book = load_workbook(io.BytesIO(rs.options_workbook(research, NOW)))
+    assert "Term structure" in book.sheetnames
 
 
 def test_research_tab(monkeypatch, research_store, research):
@@ -748,3 +768,10 @@ def test_research_tab(monkeypatch, research_store, research):
         assert not at.exception
     fitted = next(v for v in research.valuations if v.drivers.method == "fitted")
     assert any(f"R² {fitted.drivers.fit_r2:.2f}" in c.value for c in at.caption)
+    # The last company, selected last, has no option quotes: the section says so.
+    assert any("No option quotes" in i.value for i in at.info)
+    at.segmented_control(key="research_company").set_value(
+        research.valuations[0].company.ticker).run()
+    assert not at.exception
+    labels = {m.label for m in at.metric}
+    assert {"Next earnings (est.)", "Implied earnings move", "Average past move"} <= labels

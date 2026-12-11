@@ -5,6 +5,9 @@ fact it has tagged in its 10-K and 10-Q filings, but only totals, never a figure
 down by product. Only the tags the model uses are kept. Each filing's value is stored as
 its own row, so a later restatement of the same period sits beside the original.
 
+Earnings releases: the 8-Ks that report results, with the time each was accepted, from
+the list of the company's filings on data.sec.gov, which needs no contact either.
+
 Filing facts: the latest 10-K's own XBRL file, from the SEC archive, which also holds
 figures broken down by one dimension, such as revenue and production by product. The
 archive requires a contact in the request, so this runs only when SEC_CONTACT is set.
@@ -116,11 +119,34 @@ def latest_10k(submissions: dict) -> tuple[str, str]:
     return accn, filed
 
 
+def fetch_submissions(session: requests.Session, company: Company) -> dict:
+    return _get(session, SUBMISSIONS_URL.format(cik=company.cik)).json()
+
+
+def parse_releases(submissions: dict, company: Company) -> list[dict]:
+    """Every 8-K among the recent filings that reports results of operations (item 2.02):
+    the earnings releases, and the trading updates some companies file before them."""
+    if int(submissions.get("cik", -1)) != company.cik:
+        raise ValueError(f"{company.ticker}: expected CIK {company.cik}, "
+                         f"got {submissions.get('cik')}")
+    recent = submissions["filings"]["recent"]
+    rows = [
+        {"accn": accn, "filing_date": filed, "accepted_at": accepted, "items": items}
+        for form, accn, filed, accepted, items in zip(
+            recent["form"], recent["accessionNumber"], recent["filingDate"],
+            recent["acceptanceDateTime"], recent["items"], strict=True)
+        if form == "8-K" and "2.02" in items.split(",")
+    ]
+    if not rows:
+        raise ValueError(f"{company.ticker}: no 8-K with results of operations")
+    return rows
+
+
 def fetch_filing(session: requests.Session, company: Company) -> tuple[bytes, str, str]:
     """The latest 10-K's XBRL instance, with its accession number and filing date."""
     if not has_contact():
         raise ValueError(f"set {CONTACT_ENV}: the SEC archive requires a contact")
-    accn, filed = latest_10k(_get(session, SUBMISSIONS_URL.format(cik=company.cik)).json())
+    accn, filed = latest_10k(fetch_submissions(session, company))
     folder = accn.replace("-", "")
     index = _get(session, ARCHIVE_URL.format(cik=company.cik, folder=folder,
                                              name="index.json")).json()

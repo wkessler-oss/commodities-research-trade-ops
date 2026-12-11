@@ -131,13 +131,16 @@ def test_one_failed_source_does_not_block_the_rest(conn):
     assert conn.execute("SELECT count(*) FROM observations").fetchone()[0] == 1
 
 
-def test_every_catalog_entry_gets_a_job(catalog):
+def test_every_catalog_entry_gets_a_job(catalog, monkeypatch):
+    monkeypatch.delenv("SEC_CONTACT", raising=False)     # the 10-K file needs a contact
     made = {(d.table, e) for d, e, _ in runner.jobs(catalog, None, datetime.now(UTC))}
+    per_company = ("sec_facts", "earnings_releases", "equity_bars", "option_quotes")
+    # Plus one job for the bill rate that discounts option payoffs.
     assert len(made) == (len(catalog.series) + 2 * len(catalog.instruments)
-                         + 2 * len(catalog.companies))
-    # Each company: its SEC filings and its share prices.
-    assert {(t, e) for t, e in made if t in ("sec_facts", "equity_bars")} == {
-        (t, c.ticker) for c in catalog.companies for t in ("sec_facts", "equity_bars")}
+                         + len(per_company) * len(catalog.companies) + 1)
+    # Each company: its SEC filings, its earnings releases, share prices and options.
+    assert {(t, e) for t, e in made if t in per_company} == {
+        (t, c.ticker) for c in catalog.companies for t in per_company}
 
 
 # --- EIA weekly workbooks (many series per sheet) ---

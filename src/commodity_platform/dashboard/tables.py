@@ -65,6 +65,8 @@ SIGNED = {
     "change", "implied_stock_change", "actual_stock_change", "unaccounted", "eia_unaccounted",
     "difference_vs_eia", "net_imports", "implied_storage_change", "actual_storage_change",
     "residual", "signed_quantity",
+    # options: a risk reversal and a move have a direction
+    "rr25", "post_rr25", "move",
 }
 # Prices keep their quoted precision rather than being rounded by size.
 PRICES = {"close", "low_52w", "high_52w"}
@@ -76,18 +78,25 @@ PERCENTS = {"fill_rate", "clean_first_time", "trades_with_break", "first_recon_b
             # company models
             "fcf_yield", "implied_vs_today", "realization", "production_tax_rate",
             "tax_rate", "minority_share", "sales_error", "ebitda_error",
-            "naive_ebitda_error"}
+            "naive_ebitda_error",
+            # options
+            "rate", "pre_atm", "post_atm", "expected_move", "expected_move_low",
+            "expected_move_high", "median_past_move", "mean_past_move", "post_rr25", "atm",
+            "atm_bid", "atm_ask", "half_spread", "put25", "call25", "rr25", "put_skew",
+            "move", "abs_move", "normal_move", "median_abs_move", "front_atm"}
 # Shares of market volume are often well under 1%, so they keep two decimals.
 SMALL_PERCENTS = {"participation", "pct_adv", "median_pct_adv", "max_pct_adv",
                   "median_participation", "max_participation"}
 WHOLE = {"quantity", "filled", "signed_quantity", "oldest_open", "multiplier",
-         "net_quantity", "net_limit", "median_order", "bars", "minutes"}
+         "net_quantity", "net_limit", "median_order", "bars", "minutes", "days", "quotes",
+         "past_events"}
 ONE_DECIMAL = {"median_days_to_resolve", "avg_open_breaks", "breaks_per_100", "pe",
                "ev_ebitda", "median_ev_ebitda"}
 TWO_DECIMALS = {"range_position", "kupiec_p", "score", "share_price", "eps", "fcf_per_share",
                 "model_elasticity", "beta", "beta_r2", "fit_r2", "realized_price",
                 "unit_cash_cost", "unit_dda", "sales_fixed", "sales_slope", "ebitda_fixed",
-                "ebitda_slope", "float_check"}
+                "ebitda_slope", "float_check", "implied_vs_past", "times_normal",
+                "volume_ratio", "forward", "spot"}
 # Benchmark prices in the company models: three decimals, since gas is quoted in them.
 BENCHMARK_PRICES = {"benchmark_price", "benchmark_price_avg", "implied_benchmark",
                     "fcf_breakeven", "dividend_breakeven"}

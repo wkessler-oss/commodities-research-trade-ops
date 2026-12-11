@@ -1,7 +1,8 @@
 # Energy equities against the commodities they sell
 
-*Data to 8 December 2026. Figures from `cplat model`: SEC filings and market prices,
-nothing simulated. A model-based illustration, not investment advice.*
+*Data to 8 December 2026; option quotes of 11 December. Figures from `cplat model` and
+`cplat options`: SEC filings, market prices and option quotes, nothing simulated. A
+model-based illustration, not investment advice.*
 
 **Thesis.** Of the three companies, Diamondback is the cheapest way to own an energy
 price and EQT the most fully priced. Prefer Diamondback to EQT. Treat Cheniere as
@@ -34,6 +35,15 @@ by-product: a 10% move in Henry Hub changes EBITDA by about $40m, a 10% move in 
 $1.6bn. EQT's own gas sold at 90% of Henry Hub in 2025. The filings also needed checking:
 Diamondback tags barrels as thousands of barrels, and EQT tags one production figure in
 two units that disagree by a factor of a thousand. Both are corrected and logged.
+
+**What options price.** Each company reports in the second half of February (dates
+estimated from a year earlier). Options price the earnings-day move at 3.4% for
+Diamondback, 4.7% for EQT and 5.5% for Cheniere, about 1.6 times each one's average over
+the last twelve releases. The quotes are too wide to call that a premium: at bid and ask
+each range includes the past average. Cheniere's earnings days are its biggest news, 3.5
+ordinary days on the median, which fits a stock driven by contracts disclosed at results
+rather than by Henry Hub. EQT's skew is almost flat: options price a gas rally nearly as
+heavily as a fall, and a rally is the main risk to preferring Diamondback.
 
 **Risks.**
 

@@ -1,8 +1,8 @@
 name: Data refresh
 
-# Downloads all data, runs the quality controls, builds the research workbook and the
-# company models, then rebuilds the simulated desk on the new prices, reconciles it,
-# measures its execution and runs its risk checks.
+# Downloads all data, runs the quality controls, builds the research workbook, the
+# company models and the options view, then rebuilds the simulated desk on the new
+# prices, reconciles it, measures its execution and runs its risk checks.
 # The job fails if a download fails or a control finds an error; GitHub's default
 # notifications email the failure. The database is carried between runs in the Actions cache, so
 # revisions are tracked from one run to the next.
@@ -92,6 +92,12 @@ jobs:
         if: ${{ !cancelled() && steps.refresh.outcome != 'skipped' }}
         run: uv run cplat model --out model.xlsx 2>&1 | tee model.log
 
+      # Real data only: today's option quotes, stored as one snapshot a trading day.
+      - name: Options view
+        id: options
+        if: ${{ !cancelled() && steps.refresh.outcome != 'skipped' }}
+        run: uv run cplat options --out options.xlsx 2>&1 | tee options.log
+
       # Simulated trades, priced from the data just downloaded.
       - name: Simulated desk, reconciliation, execution quality and risk
         id: recon
@@ -108,7 +114,7 @@ jobs:
           {
             echo "## Data refresh"
             echo "Database restored from cache: ${{ steps.restore.outputs.cache-matched-key || 'no, first run' }}"
-            echo "Refresh: **${{ steps.refresh.outcome }}**, quality controls: **${{ steps.check.outcome }}**, company models: **${{ steps.model.outcome }}**, reconciliation: **${{ steps.recon.outcome }}**"
+            echo "Refresh: **${{ steps.refresh.outcome }}**, quality controls: **${{ steps.check.outcome }}**, company models: **${{ steps.model.outcome }}**, options: **${{ steps.options.outcome }}**, reconciliation: **${{ steps.recon.outcome }}**"
             echo '### Quality controls'
             echo '```'
             cat check.log 2>/dev/null || echo "(not run)"
@@ -116,6 +122,10 @@ jobs:
             echo '### Company models'
             echo '```'
             cat model.log 2>/dev/null || echo "(not run)"
+            echo '```'
+            echo '### Options view'
+            echo '```'
+            cat options.log 2>/dev/null || echo "(not run)"
             echo '```'
             echo '### Simulated desk: reconciliation, execution quality and risk'
             echo '```'
@@ -140,8 +150,10 @@ jobs:
             execution.xlsx
             risk.xlsx
             model.xlsx
+            options.xlsx
             refresh.log
             model.log
+            options.log
             check.log
             recon.log
           if-no-files-found: warn

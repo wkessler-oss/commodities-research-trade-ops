@@ -13,6 +13,8 @@ import pandas as pd
 from . import db, quality, reports
 from .config import ROOT, db_path, load_catalog
 from .equity import model as equity_model
+from .equity import options as equity_options
+from .equity import options_report
 from .equity import report as equity_report
 from .execution import report as exec_report
 from .ingestion.runner import refresh
@@ -261,6 +263,37 @@ def cmd_model(conn, catalog, args) -> int:
     return 0
 
 
+def cmd_options(conn, catalog, args) -> int:
+    """Implied volatility, skew and the implied earnings move, from option quotes."""
+    if not catalog.companies:
+        print("No companies in the catalog.")
+        return 1
+    try:
+        views = equity_options.run(conn, catalog)
+    except ValueError as exc:
+        print(exc)
+        return 1
+    sheets = options_report.tables(views)
+    print("Options on the modeled companies' shares: real quotes, one snapshot a trading "
+          "day. Next earnings estimated from the release a year earlier.")
+    summary = sheets["Summary"]
+    shown = ["ticker", "snapshot", "next_earnings", "pre_expiry", "pre_atm", "post_expiry",
+             "post_atm", "expected_move", "expected_move_low", "expected_move_high",
+             "mean_past_move", "implied_vs_past", "post_rr25"]
+    print(f"\nAround the next earnings\n{options_report.for_terminal(summary[shown])}")
+    term = sheets["Term structure"]
+    print("\nTerm structure\n" + options_report.for_terminal(term[[
+        "ticker", "expiry", "days", "atm", "half_spread", "put25", "call25", "rr25",
+        "spans_earnings"]]))
+    checks = sheets["Data checks"]
+    print(f"\nData checks: {len(checks)} expiries left out or flagged (see the workbook)")
+    last = max(v.surface.day for v in views)
+    path = args.out or ROOT / "data" / f"options_{last}.xlsx"
+    options_report.to_excel(sheets, options_report.notes(db.utcnow()), path)
+    print(f"wrote {path}")
+    return 0
+
+
 def cmd_dashboard(conn, catalog, args) -> int:
     """Start the Streamlit dashboard on the same store. Stops with Ctrl+C."""
     app = Path(__file__).with_name("dashboard") / "app.py"
@@ -278,7 +311,7 @@ COMMANDS = {
     "fundamentals": cmd_fundamentals, "prices": cmd_prices, "export": cmd_export,
     "dashboard": cmd_dashboard, "simulate": cmd_simulate, "blotter": cmd_blotter,
     "reconcile": cmd_reconcile, "execution": cmd_execution, "risk": cmd_risk,
-    "model": cmd_model,
+    "model": cmd_model, "options": cmd_options,
 }
 
 
@@ -288,7 +321,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--as-of", type=date.fromisoformat, metavar="YYYY-MM-DD",
                         help="use only data published by this date (analytics commands)")
     parser.add_argument("--out", type=Path,
-                        help="export, reconcile, execution, risk, model: workbook path")
+                        help="export, reconcile, execution, risk, model, options: workbook path")
     parser.add_argument("--port", type=int, help="dashboard: port to serve on")
     parser.add_argument("--seed", type=int, help="simulate: random seed (default 7)")
     args = parser.parse_args(argv)

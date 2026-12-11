@@ -23,7 +23,7 @@ labeled as simulated in the database, the command output and this README.
 | Dashboard Execution and Risk tabs (simulated) | Done |
 | Equity-linked model: SEC filings, driver model, market comparison | Done |
 | LNG exporter, product split, research note and Research tab | Done |
-| Options view: implied volatility and skew around earnings | Next |
+| Options view: implied volatility and skew around earnings | Done |
 | Signal backtesting, third commodity | Planned |
 
 ## Quick start
@@ -45,6 +45,7 @@ uv run cplat reconcile      # reconcile them to broker and custodian files; Exce
 uv run cplat execution      # execution quality against real market data; Excel report
 uv run cplat risk           # positions, P&L, VaR and every limit alert; Excel report
 uv run cplat model          # company models from SEC filings; Excel report
+uv run cplat options        # implied vol, skew and the earnings move; Excel report
 uv run pytest
 ```
 
@@ -65,6 +66,9 @@ had been published by that date.
 | Crude and gas fundamentals: stocks, supply, demand, trade | 10 weekly crude, 1 weekly gas, 5 monthly crude, 10 monthly gas series, from 2010 | US Energy Information Administration |
 | Spot prices: WTI, Brent, Henry Hub | Daily, from 2010 | US Energy Information Administration |
 | Front-month futures (WTI, Brent, Henry Hub) and three energy ETFs | Daily from 2010, hourly for about two years | Yahoo Finance |
+| Three energy companies: financial facts, latest 10-K, and the time of each 8-K with results | As far back as each company's filings go | SEC EDGAR |
+| Their share prices, and the 13-week Treasury bill yield | Daily, from 2010 | Yahoo Finance |
+| Option quotes on their shares: bid, ask, volume, open interest | One snapshot a trading day, from 11 December 2026 | Nasdaq |
 
 The instruments and series are defined in `config/catalog.toml`. Data lands in SQLite at
 `data/platform.db` (override with `COMMODITY_DB`), which is never committed.
@@ -157,7 +161,10 @@ store as the command line, through a read-only connection.
   breakeven; earnings and cash flow per share across benchmark prices, with today's price,
   the implied price and the breakeven marked; the model against reported EBITDA year by
   year; the drivers, the split by product, past multiples, the data checks, and the same
-  workbook as `cplat model` to download.
+  workbook as `cplat model` to download. Then its options around the next earnings: the
+  implied earnings move against past ones, at-the-money volatility by expiry, the smile
+  either side of earnings, the shares on past earnings days and the typical move around
+  them, the term structure and skew, and the `cplat options` workbook.
 - **Trades (simulated).** Orders, fill rate, traded value, and trades awaiting
   confirmation or with a failed settlement. Traded value by week and instrument, orders
   and allocations by lifecycle state, and the blotter, filtered by instrument, status and
@@ -527,6 +534,86 @@ valuation rests on contracted growth the filings' totals cannot show. The
   and 28 more in the product split, LNG model and Research tab, made the tests fail in
   all of them, after adding tests for eleven that first got through.
 
+## Options around earnings (real data)
+
+`equity/options.py`, run by `cplat options`, which prints the results and writes
+`data/options_<date>.xlsx`. Same three companies. Nothing is simulated.
+
+- **Quotes.** Nasdaq's public quote API gives each company's option chain as it stands:
+  bids, asks, volume and open interest, but no history and no implied volatilities.
+  `cplat refresh` stores the chain as one snapshot a trading day, so the history starts
+  with the first refresh, on 11 December 2026, and grows with each scheduled run. The
+  source labels one chain with the previous day's date even after a full session, so a
+  snapshot is dated by when it was fetched, in New York time. Payoffs are discounted at
+  the 13-week Treasury bill yield.
+- **Implied volatility.** Each expiry's forward comes from put-call parity at strikes
+  within 10% of the share price, so dividends are priced in without being forecast.
+  Volatilities are Black's, on that forward, from the bid, the ask and the midpoint of
+  out-of-the-money options only: puts below the forward, calls above. The listed options
+  are American; out of the money the early-exercise premium is small, and it is ignored.
+- **Smile and skew.** A quadratic in log-moneyness, fitted to the midpoint volatilities
+  with each quote weighted by one over its bid-ask spread in volatility. At-the-money
+  volatility is the fit at the forward. The 25-delta put and call volatilities are read
+  off the fit, never beyond the quoted strikes, and the risk reversal is call less put.
+  Expiries within three days, with too few quotes, or quoted wider than ±12 volatility
+  points are left out and listed. On the real chains that removes most of the gas
+  producer's weekly expiries, quoted ±16 to ±27 points wide.
+- **Earnings dates.** The 8-Ks that report results (item 2.02), with the SEC's
+  acceptance time. Two of the companies also file a short trading update weeks before
+  their results under the same item, so only the last filing of each quarter is used,
+  preferring one with the press release attached. The first session that can trade on
+  the news is the filing day if the 8-K was accepted before the 4pm close, else the next
+  session. Neither the SEC nor the quote source publishes the next date, so it is
+  estimated: the release four quarters back plus 52 weeks, at the same time of day.
+- **The earnings move.** The first expiry after earnings holds the earnings day's
+  variance on top of the ordinary; the last one before holds only the ordinary. With the
+  ordinary volatility assumed the same in both, the earnings day's variance is T_after ×
+  (vol_after² − vol_before²). Its square root times √(2/π) is the expected size of the
+  move. The range takes each expiry at its bid and its ask, the other one at the other.
+- **Against history.** The share price move on each past earnings day, against the
+  median ordinary day over the 60 sessions before it, and the median move by session
+  from ten before earnings to ten after. Each stored snapshot is also measured against
+  the next release as it then stood (the actual date, once known), so the implied move
+  can be checked against the move that followed.
+
+![Options on the Research tab](docs/dashboard-options.png)
+
+On the quotes of 11 December 2026:
+
+| | Oil producer | Gas producer | LNG exporter |
+|---|---|---|---|
+| Next earnings (estimated) | 23 Feb 2027 | 17 Feb 2027 | 25 Feb 2027 |
+| At-the-money vol, 15 Jan → 19 Mar expiry | 33.4% → 34.4% | 30.8% → 32.9% | 29.6% → 32.4% |
+| Implied earnings move (range at bid and ask) | 3.4% (0–12.5%) | 4.7% (0–7.9%) | 5.5% (2.5–7.3%) |
+| Average move, last 12 releases | 2.1% | 2.8% | 3.3% |
+| Median earnings day, last 12, in ordinary days | 1.9 | 2.7 | 3.5 |
+| 25-delta risk reversal, 19 Mar expiry | −2.1% | −0.3% | −1.0% |
+
+The options price each company's next earnings move at about 1.6 times its average over
+the last three years. The quotes are too wide to establish that premium: each range
+includes the past average. The June expiry, which holds two releases, is a cross-check.
+For the LNG exporter its volatility of 32.4% is what the measured move predicts (32.5%);
+for the oil producer it is lower (32.9% against 34.5%), so some of that company's March
+volatility is not about earnings. Puts cost more than calls for all three, least for the
+gas producer, where upside in gas is priced almost as heavily as downside. The LNG
+exporter's earnings days are its biggest news, 3.5 ordinary days on the median, which
+fits the [research note](docs/research-note.md): its value is in contracts and growth
+disclosed at results, not in Henry Hub.
+
+**How it was checked**
+
+- Tests price option chains with Black's formula from a known smile, dividend yield and
+  earnings move, and the view gives back the forward, the at-the-money and 25-delta
+  volatilities, and the earnings move. Share prices carry planted moves on known 8-K
+  dates. Other tests cover the source's response format, snapshot dates around the open
+  and weekends, reaction days around the close, trading updates, and expiries that
+  cannot be read.
+- On the real data, volume checks the timing rule. On the reaction day it is a median
+  1.7 to 1.9 times the usual, and higher than on the sessions either side in 63% to 81%
+  of releases. The oil producer's earnings days are busy but its close-to-close moves on
+  them are small, which is why its median move is not far above an ordinary day's. Breaking the code on purpose in 36 places made the tests fail in all
+  of them, after adding tests for eight that first got through.
+
 ## Automation
 
 Two GitHub Actions workflows, in `.github/workflows/`.
@@ -534,9 +621,10 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 - **Tests** (`ci.yml`). On every push and pull request: locked install, `ruff`, and the
   full test suite on Python 3.11, 3.12 and 3.13. Tests use no network.
 - **Data refresh** (`refresh.yml`). Weekdays at 22:30 UTC, on demand, and when the
-  pipeline's code changes. It runs `refresh`, `check`, `export` and `model`, then
-  `simulate`, `reconcile`, `execution` and `risk` on the new prices. It writes the results to the run
-  summary, and keeps the five workbooks and the logs as a run artifact for 30 days. A failed
+  pipeline's code changes. It runs `refresh`, `check`, `export`, `model` and `options`,
+  then `simulate`, `reconcile`, `execution` and `risk` on the new prices. It writes the
+  results to the run summary, and keeps the six workbooks and the logs as a run artifact
+  for 30 days. Each run adds a day's option quotes to the stored snapshots. A failed
   download or a control error fails the run, and GitHub's default notifications email
   the failure. The database is carried between runs in the Actions cache, so revisions
   are tracked run to run.
@@ -580,9 +668,18 @@ Two GitHub Actions workflows, in `.github/workflows/`.
   sales, so it keeps one realization. The LNG exporter tags no volumes at all, so its
   model is a fit to six annual results, and its slope mostly reflects the 2022 global
   gas spike rather than Henry Hub.
+- Option quotes come from an unofficial API with no history, so implied volatility
+  exists only from the first snapshot on. Quotes taken after the close can be wide, and
+  exchange holidays are not known, so a fetch on one is filed under that day. The listed
+  options are American and are priced as European, out of the money only.
+- The implied earnings move assumes the ordinary volatility is the same in the expiries
+  either side of earnings. If volatility is priced higher in later months for other
+  reasons, the move is overstated. The next earnings date is an estimate from the date a
+  year earlier.
 - The Actions cache is not permanent storage: GitHub evicts entries unused for 7 days,
   and turns off scheduled workflows in a repository with no activity for 60 days. Either
-  way the next run downloads the full history again; only the revision log restarts.
+  way the next run downloads the full history again, but the revision log restarts, and
+  the stored option snapshots, which the source cannot resend, are lost.
 
 ## Layout
 
@@ -606,7 +703,8 @@ src/commodity_platform/
   recon/                       reconciliation engine, daily run, engine check, report
   execution/                   execution quality: costs, liquidity, outliers, report
   risk/                        limits, pre-trade checks, positions and P&L, VaR, alerts
-  equity/                      company models: facts and data checks, drivers, report
+  equity/                      company models: facts and data checks, drivers, report;
+                               options view: implied vol, smile, earnings move, report
   workbook.py                  formatted Excel output for the operations reports
   cli.py                       cplat command
 tests/
