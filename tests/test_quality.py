@@ -136,7 +136,7 @@ def test_component_pairs_exist_and_share_units(all_series):
 
 def test_run_logs_findings_and_summary_counts(conn, catalog):
     findings = q.run(conn, catalog, datetime(2026, 12, 1, tzinfo=UTC))  # empty database
-    expected = len(catalog.series) + len(catalog.instruments)
+    expected = len(catalog.series) + len(catalog.instruments) + 2   # and two degree-day series
     assert len(findings) == expected
     assert conn.execute("SELECT count(*) FROM quality_findings").fetchone()[0] == expected
     assert q.summarize(findings)["count"].sum() == expected

@@ -11,7 +11,7 @@ import requests
 
 from .. import db
 from ..config import Catalog, Instrument
-from . import eia, market, options, sec
+from . import eia, market, options, sec, weather
 from .http import make_session
 
 
@@ -41,6 +41,9 @@ def jobs(catalog: Catalog, session: requests.Session, now: datetime) -> Iterator
         yield db.HOURLY, i.symbol, lambda i=i: market.parse_hourly(
             market.fetch_hourly(session, i), i, now
         )
+    for kind, series in weather.SERIES.items():
+        yield db.DEGREE_DAYS, series, lambda k=kind: weather.load(
+            session, k, start, now.date())
     if catalog.companies:
         rate = options.RATE
         yield db.RATE_DAILY, rate.symbol, lambda: market.parse_daily(

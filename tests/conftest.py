@@ -67,12 +67,30 @@ def seed(conn, catalog, seed_value=0):
             idx = pd.bdate_range("2018-01-02", "2026-11-30")
         level = 1000 + rng.normal(0, 5, len(idx)).cumsum()
         put_series(conn, s.series_id, pd.Series(np.maximum(level, 1), idx))
+    put_degree_days(conn, seed_value)
     sessions = pd.bdate_range("2018-01-02", "2026-11-30")
     for i in catalog.instruments:
         rng = _stream(seed_value, i.symbol)
         close = 50 * np.exp(rng.normal(0, 0.01, len(sessions)).cumsum())
         put_bars(conn, i.symbol, pd.Series(close.round(4), sessions))
     return conn
+
+
+def degree_days(start="2013-01-01", end="2026-11-29", seed_value=0):
+    """Seasonal heating and cooling degree days with day-to-day noise."""
+    days = pd.date_range(start, end, freq="D")
+    season = np.cos(2 * np.pi * (days.day_of_year - 15) / 365.25)    # 1 in mid-January
+    hdd = np.clip(15 + 20 * season + _stream(seed_value, "HDD").normal(0, 4, len(days)), 0, 70)
+    cdd = np.clip(2 - 10 * season + _stream(seed_value, "CDD").normal(0, 2, len(days)), 0, 40)
+    return pd.Series(hdd.round(1), days), pd.Series(cdd.round(1), days)
+
+
+def put_degree_days(conn, seed_value=0, hdd=None, cdd=None):
+    if hdd is None or cdd is None:
+        hdd, cdd = degree_days(seed_value=seed_value)
+    for series, values in (("CONUS_HDD", hdd), ("CONUS_CDD", cdd)):
+        rows = [{"day": d.date().isoformat(), "value": float(v)} for d, v in values.items()]
+        db.upsert(conn, db.DEGREE_DAYS, series, rows, NOW)
 
 
 @pytest.fixture

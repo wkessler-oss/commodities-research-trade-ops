@@ -15,6 +15,7 @@ import pandas as pd
 from .. import fundamentals as fu
 from .. import prices, reports
 from ..config import Catalog
+from ..forecast import storage
 
 WINDOWS = {"1M": 1, "3M": 3, "6M": 6, "1Y": 12, "3Y": 36, "5Y": 60}
 
@@ -61,6 +62,8 @@ class Snapshot:
     check_ran_at: str | None
     findings: pd.DataFrame
     revisions: pd.DataFrame
+    forecast: storage.Forecast | None = None
+    forecast_error: str | None = None
 
 
 def load(conn: sqlite3.Connection, catalog: Catalog, as_of: date | None) -> Snapshot:
@@ -70,6 +73,10 @@ def load(conn: sqlite3.Connection, catalog: Catalog, as_of: date | None) -> Snap
         values, unit = fu.display_series(conn, meta[sid], as_of)
         if not values.empty:
             seasonal[sid] = (fu.seasonal(values, meta[sid].frequency), unit)
+    try:
+        forecast, forecast_error = storage.run(conn, catalog, as_of), None
+    except (ValueError, sqlite3.OperationalError) as exc:
+        forecast, forecast_error = None, str(exc)
     ran_at, findings = latest_check(conn)
     own_returns = {
         i.symbol: prices.daily_returns(prices.bars_as_of(conn, i.symbol, as_of), i)
@@ -84,7 +91,37 @@ def load(conn: sqlite3.Connection, catalog: Catalog, as_of: date | None) -> Snap
         check_ran_at=ran_at,
         findings=findings,
         revisions=revisions(conn),
+        forecast=forecast,
+        forecast_error=forecast_error,
     )
+
+
+FORECAST_WEEKS = 104
+
+
+def forecast_lines(fc: storage.Forecast, weeks: int = FORECAST_WEEKS) -> pd.DataFrame:
+    """Actual, forecast and five-year average change over the last two years of reports."""
+    h = fc.history.iloc[-weeks:]
+    return pd.DataFrame({"Actual": h.actual, "Forecast": h.forecast,
+                         "Five-year average": h.avg_5y_change})
+
+
+def forecast_accuracy(fc: storage.Forecast) -> pd.DataFrame:
+    """Mean absolute error in bcf, by method and season."""
+    acc = storage.accuracy(fc.history)
+    wide = acc.pivot(index="method", columns="season", values="mae")
+    wide = wide.loc[["Model", "Five-year average", "Last week's miss again"],
+                    ["All weeks", "Withdrawal (Nov-Mar)", "Injection (Apr-Oct)"]]
+    wide.columns = ["all_weeks", "withdrawal", "injection"]
+    return wide.reset_index()
+
+
+def forecast_recent(fc: storage.Forecast, weeks: int = 8) -> pd.DataFrame:
+    h = fc.history.iloc[-weeks:].iloc[::-1]
+    out = h[["actual", "forecast", "avg_5y_change", "error", "naive_error", "hdd_dev",
+             "cdd_dev"]].reset_index()
+    out["week"] = out.week.dt.date
+    return out
 
 
 def window_start(last: pd.Timestamp, label: str) -> pd.Timestamp:
@@ -157,11 +194,14 @@ def freshness(conn: sqlite3.Connection, catalog: Catalog) -> pd.DataFrame:
         "FROM daily_bars GROUP BY symbol "
         "UNION ALL SELECT 'hourly_bars', symbol, max(start_utc) FROM hourly_bars GROUP BY symbol "
         "UNION ALL SELECT 'observations', series_id, max(period_end) FROM observations "
-        "GROUP BY series_id",
+        "GROUP BY series_id "
+        "UNION ALL SELECT 'degree_days', series, max(day) FROM degree_days GROUP BY series",
         conn,
     )
     names = {i.symbol: i.name for i in catalog.instruments}
     names |= {s.series_id: s.name for s in catalog.series}
+    names |= {"CONUS_HDD": "Heating degree days, US population-weighted",
+              "CONUS_CDD": "Cooling degree days, US population-weighted"}
     frame = stored.merge(runs, on=["dataset", "entity"], how="outer")
     frame = frame.merge(ok, on=["dataset", "entity"], how="left")
     frame.insert(2, "name", frame.entity.map(names))

@@ -87,7 +87,9 @@ PERCENTS = {"fill_rate", "clean_first_time", "trades_with_break", "first_recon_b
             "atm_bid", "atm_ask", "half_spread", "put25", "call25", "rr25", "put_skew",
             "move", "abs_move", "normal_move", "median_abs_move", "front_atm",
             # backtests
-            "ann_return", "ann_vol", "hit_rate", "time_long", "time_short", "cost_drag"}
+            "ann_return", "ann_vol", "hit_rate", "time_long", "time_short", "cost_drag",
+            # storage forecast
+            "vs_five_year"}
 # Shares of market volume are often well under 1%, so they keep two decimals.
 SMALL_PERCENTS = {"participation", "pct_adv", "median_pct_adv", "max_pct_adv",
                   "median_participation", "max_participation"}
@@ -101,6 +103,10 @@ TWO_DECIMALS = {"range_position", "kupiec_p", "score", "share_price", "eps", "fc
                 "unit_cash_cost", "unit_dda", "sales_fixed", "sales_slope", "ebitda_fixed",
                 "ebitda_slope", "float_check", "implied_vs_past", "times_normal",
                 "volume_ratio", "forward", "spot", "turnover"}
+# Storage forecast: bcf and degree days to one decimal, signed where they are changes.
+BCF = {"actual", "forecast", "avg_5y_change", "error", "naive_error", "bias", "hdd_dev",
+       "cdd_dev"}
+BCF_SIZES = {"mae", "rmse", "all_weeks", "withdrawal", "injection"}
 # Backtest ratios: two decimals, with a sign, since below zero is the point.
 SIGNED_TWO = {"sharpe", "t_stat", "long_only_sharpe", "corr_long_only", "zero_cost",
               "double_cost", "week_late", "first_half", "second_half", "position",
@@ -137,6 +143,10 @@ def number_format(field: str, scale: np.ndarray, integer: bool = False,
         return "{:,.1f}"
     if field.endswith("_bps"):          # costs in basis points: the sign is the point
         return "{:+,.1f}"
+    if field in BCF:
+        return "{:+,.1f}"
+    if field in BCF_SIZES:
+        return "{:,.1f}"
     if field in SIGNED_TWO:
         return "{:+,.2f}"
     if field.isdigit() and len(field) == 4:     # a calendar year's return

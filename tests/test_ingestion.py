@@ -135,9 +135,11 @@ def test_every_catalog_entry_gets_a_job(catalog, monkeypatch):
     monkeypatch.delenv("SEC_CONTACT", raising=False)     # the 10-K file needs a contact
     made = {(d.table, e) for d, e, _ in runner.jobs(catalog, None, datetime.now(UTC))}
     per_company = ("sec_facts", "earnings_releases", "equity_bars", "option_quotes")
-    # Plus one job for the bill rate that discounts option payoffs.
+    # Plus one job for the bill rate that discounts option payoffs, and one for each kind
+    # of degree day.
     assert len(made) == (len(catalog.series) + 2 * len(catalog.instruments)
-                         + len(per_company) * len(catalog.companies) + 1)
+                         + len(per_company) * len(catalog.companies) + 1 + 2)
+    assert {("degree_days", "CONUS_HDD"), ("degree_days", "CONUS_CDD")} <= made
     # Each company: its SEC filings, its earnings releases, share prices and options.
     assert {(t, e) for t, e in made if t in per_company} == {
         (t, c.ticker) for c in catalog.companies for t in per_company}

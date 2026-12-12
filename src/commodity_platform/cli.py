@@ -19,6 +19,8 @@ from .equity import options as equity_options
 from .equity import options_report
 from .equity import report as equity_report
 from .execution import report as exec_report
+from .forecast import report as forecast_report
+from .forecast import storage as forecast_storage
 from .ingestion.runner import refresh
 from .recon import check as recon_check
 from .recon import report as recon_report
@@ -60,6 +62,8 @@ def cmd_status(conn, catalog, args) -> int:
         ("Fundamentals", "SELECT series_id, name, frequency, count(*) n, max(period_end) last "
                          "FROM observations JOIN series USING (series_id) GROUP BY series_id "
                          "ORDER BY commodity, frequency"),
+        ("Degree days", "SELECT series, count(*) n, min(day) first, max(day) last "
+                        "FROM degree_days GROUP BY series"),
         ("Revisions", "SELECT dataset, entity, count(*) n, max(detected_at) last "
                       "FROM revisions GROUP BY dataset, entity"),
     ):
@@ -320,6 +324,28 @@ def cmd_backtest(conn, catalog, args) -> int:
     return 0
 
 
+def cmd_forecast(conn, catalog, args) -> int:
+    """Next week's gas storage change from the weather, and how past forecasts did."""
+    try:
+        fc = forecast_storage.run(conn, catalog, args.as_of)
+    except ValueError as exc:
+        print(exc)
+        return 1
+    sheets = forecast_report.tables(fc)
+    print("Gas storage forecast from real data: EIA storage and NOAA degree days. Each past "
+          "forecast made the Wednesday before its report.")
+    print(f"\nNext report\n{forecast_report.for_terminal(sheets['Next report'])}")
+    accuracy = sheets["Accuracy"]
+    print(f"\nAccuracy, {len(fc.history)} weeks from {fc.history.index[0].date()}\n"
+          f"{forecast_report.for_terminal(accuracy)}")
+    print(f"\nModel, latest fit\n{forecast_report.for_terminal(sheets['Model'])}")
+    week = fc.next_week["week"] if fc.next_week else fc.history.index[-1].date()
+    path = args.out or ROOT / "data" / f"forecast_{week}.xlsx"
+    forecast_report.to_excel(sheets, forecast_report.notes(fc, db.utcnow()), path)
+    print(f"wrote {path}")
+    return 0
+
+
 def cmd_dashboard(conn, catalog, args) -> int:
     """Start the Streamlit dashboard on the same store. Stops with Ctrl+C."""
     app = Path(__file__).with_name("dashboard") / "app.py"
@@ -338,6 +364,7 @@ COMMANDS = {
     "dashboard": cmd_dashboard, "simulate": cmd_simulate, "blotter": cmd_blotter,
     "reconcile": cmd_reconcile, "execution": cmd_execution, "risk": cmd_risk,
     "model": cmd_model, "options": cmd_options, "backtest": cmd_backtest,
+    "forecast": cmd_forecast,
 }
 
 
@@ -347,8 +374,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--as-of", type=date.fromisoformat, metavar="YYYY-MM-DD",
                         help="use only data published by this date (analytics commands)")
     parser.add_argument("--out", type=Path,
-                        help="export, reconcile, execution, risk, model, options, backtest: "
-                        "workbook path")
+                        help="export, reconcile, execution, risk, model, options, backtest, "
+                        "forecast: workbook path")
     parser.add_argument("--port", type=int, help="dashboard: port to serve on")
     parser.add_argument("--seed", type=int, help="simulate: random seed (default 7)")
     args = parser.parse_args(argv)

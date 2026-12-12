@@ -613,6 +613,9 @@ def test_page_renders_every_tab(monkeypatch, store):
             "Warnings"} <= set(labels)
     assert "US distillate stocks" in labels                  # a Fundamentals headline
     assert "Weekly distillate balance, kbbl/d" in [s.value for s in at.subheader]
+    assert "Gas storage forecast" in [s.value for s in at.subheader]
+    assert "Typical miss" in labels
+    assert any(label.startswith("Next report, week to") for label in labels)
     assert any("ULSD − WTI" in m.value for m in at.markdown)
     assert len(at.dataframe) >= 8
     # Nothing simulated in this store: every desk tab says so, and says how.
@@ -879,3 +882,20 @@ def test_backtests_tab(monkeypatch, store, backtests):
     at.date_input(key="as_of").set_value(date(2025, 6, 30)).run()
     assert not at.exception
     assert next(m for m in at.metric if m.label == "Window").value != full
+
+
+def test_forecast_views(store):
+    conn = dd.connect_read_only(store)
+    try:
+        snap = dd.load(conn, load_catalog(), None)
+    finally:
+        conn.close()
+    fc = snap.forecast
+    assert snap.forecast_error is None and len(fc.history)
+    lines = dd.forecast_lines(fc)
+    assert list(lines.columns) == ["Actual", "Forecast", "Five-year average"]
+    assert len(lines) == min(len(fc.history), dd.FORECAST_WEEKS)
+    acc = dd.forecast_accuracy(fc).set_index("method")
+    assert acc.loc["Model", "all_weeks"] == pytest.approx(fc.history.error.abs().mean())
+    recent = dd.forecast_recent(fc)
+    assert recent.week.iloc[0] == fc.history.index[-1].date() and len(recent) == 8

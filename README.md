@@ -27,6 +27,7 @@ labeled as simulated in the database, the command output and this README.
 | Third commodity: distillate balance, stocks, diesel crack and futures | Done |
 | Signal backtests: fundamentals and trend, point in time, net of costs | Done |
 | Dashboard Backtests tab | Done |
+| Gas storage forecast from the weather (NOAA degree days) | Done |
 
 ## Quick start
 
@@ -49,6 +50,7 @@ uv run cplat risk           # positions, P&L, VaR and every limit alert; Excel r
 uv run cplat model          # company models from SEC filings; Excel report
 uv run cplat options        # implied vol, skew and the earnings move; Excel report
 uv run cplat backtest       # signal backtests on the futures, net of costs; Excel report
+uv run cplat forecast       # next week's gas storage change from the weather; Excel report
 uv run pytest
 ```
 
@@ -59,7 +61,7 @@ Without it, the company models use one realization per company. The scheduled wo
 reads it from a repository secret of the same name.
 
 `refresh` and `check` exit non-zero on failure, so they can gate a scheduled job.
-`fundamentals`, `prices`, `export` and `backtest` take `--as-of YYYY-MM-DD` to use only data that
+`fundamentals`, `prices`, `export`, `backtest` and `forecast` take `--as-of YYYY-MM-DD` to use only data that
 had been published by that date.
 
 ## Data layer
@@ -67,6 +69,7 @@ had been published by that date.
 | Data | Coverage | Source |
 |---|---|---|
 | Crude, gas and distillate fundamentals: stocks, supply, demand, trade | 10 weekly crude, 6 weekly distillate, 1 weekly gas, 5 monthly crude, 10 monthly gas series, from 2010 | US Energy Information Administration |
+| Heating and cooling degree days, population-weighted over the contiguous US | Daily, from 2005 | NOAA Climate Prediction Center |
 | Spot prices: WTI, Brent, Henry Hub, NY Harbor ULSD (diesel) | Daily, from 2010 | US Energy Information Administration |
 | Front-month futures (WTI, Brent, Henry Hub, NY Harbor ULSD) and three energy ETFs | Daily from 2010, hourly for about two years | Yahoo Finance |
 | Three energy companies: financial facts, latest 10-K, and the time of each 8-K with results | As far back as each company's filings go | SEC EDGAR |
@@ -134,6 +137,67 @@ The instruments and series are defined in `config/catalog.toml`. Data lands in S
   weekly days of supply and the diesel crack have a correlation of −0.52: low cover comes
   with a wide margin.
 
+## Gas storage forecast (real data)
+
+`forecast/`, run by `cplat forecast`, which prints the forecast for the next EIA storage
+report and writes `data/forecast_<week>.xlsx`, and shown on the Fundamentals tab.
+
+The market's first guess at Thursday's storage report is the five-year average change
+for that week. Weather moves gas demand most, so the model forecasts the miss against
+that average from the week's weather.
+
+- **Weather.** Daily heating and cooling degree days from NOAA, weighted by population
+  over the contiguous US, summed Saturday to Friday as EIA's report week runs, and set
+  against their five-year normal for that week.
+- **Model.** Least squares of the miss on heating degree days against normal, cooling
+  degree days against normal, and last week's miss, which carries supply and demand
+  trends the weather does not. It is fitted on the five years of weeks before each
+  forecast and refitted every week. The specification was fixed before any result was
+  seen.
+- **Timing.** Each forecast in the history is made on the Wednesday before its report,
+  with storage through the previous week and degree days through the Friday, each day
+  published two days later. A forecast made earlier counts days not yet published at
+  their normal.
+- **Next report.** The forecast, the five-year average, and how much of the difference
+  is weather and how much is trend.
+
+| Mean absolute error, bcf | All weeks | November–March | April–October |
+|---|---|---|---|
+| Model | 16.3 | 16.5 | 16.2 |
+| Five-year average | 29.9 | 48.4 | 17.0 |
+| Last week's miss again | 33.9 | 56.9 | 17.9 |
+
+Over 517 weeks from January 2017, the model cuts the five-year average's error by 45%:
+by two thirds in winter, when weather drives demand, and by only 5% in summer. It calls
+the side of the five-year average the report lands on 76% of the time, and every year's
+error is below the five-year average's. In the latest fit, each heating degree day
+above normal draws about 2.0 bcf more from storage and each cooling degree day about
+1.5 bcf. The largest misses are weeks the weather does not explain: the week after
+Winter Storm Elliott (January 2023, 81 bcf), the first COVID lockdowns (April 2020, 57
+bcf), and Winter Storm Uri (February 2021, 50 to 55 bcf). Its error leans one way for a
+year at a time, by up to 19 bcf a week in 2019, as supply and demand trends shift.
+Analysts' surveys use
+regional weather, pipeline flows and power burn, and are usually much closer. This is a
+transparent baseline, not a market-grade forecast.
+
+**How it was checked**
+
+- **Point in time.** Rerunning the forecast with data cut off on the Wednesday before
+  25 random reports gives exactly the forecast in the history, with all seven days of
+  weather known each time. Tests repeat this on synthetic data, check that a later
+  report changes no earlier forecast, and that a Friday forecast knows five days of the
+  week. One near-exact hit (−23.0 bcf forecast, −23 reported, for the week to 4 December
+  2026) was checked for leakage: cutting the data off before that report gives the same
+  forecast.
+- **A synthetic world.** On storage built from synthetic weather (2 bcf per heating
+  degree day, 1.5 per cooling one), the model recovers both and halves the five-year
+  average's error.
+- **The download.** Each NOAA file must be the requested product, population-weighted,
+  with every date in the requested year and every value plausible. `check` flags a
+  stale or missing day. NOAA revises recent days, and the revision log records them.
+- Breaking the code on purpose in 18 places, four of them look-ahead errors, made the
+  tests fail in all 18, after adding tests for four that first got through.
+
 ## Price analytics
 
 `prices.py` and `rolls.py`, shown by `cplat prices`.
@@ -185,8 +249,9 @@ store as the command line, through a read-only connection.
 - **Fundamentals.** Headline stocks and production against the five-year average. Any
   headline series against its shaded five-year range. Weekly and monthly snapshot tables,
   the weekly crude balance with its reconciliation to EIA, the weekly distillate balance
-  with days of supply against its five-year range and the diesel crack, and the monthly
-  gas balance.
+  with days of supply against its five-year range and the diesel crack, the gas storage
+  forecast for the next report with its record against the five-year average, and the
+  monthly gas balance.
 - **Research.** The research note, then the three companies against the market. For any
   one: P/E, free-cash-flow yield, the benchmark price its share price implies, and its
   breakeven; earnings and cash flow per share across benchmark prices, with today's price,
@@ -251,6 +316,8 @@ has none.
 ![Fundamentals tab](docs/dashboard-fundamentals.png)
 
 ![Distillate on the Fundamentals tab](docs/dashboard-distillate.png)
+
+![Gas storage forecast on the Fundamentals tab](docs/dashboard-forecast.png)
 
 **How it was checked**
 
@@ -743,9 +810,9 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 - **Tests** (`ci.yml`). On every push and pull request: locked install, `ruff`, and the
   full test suite on Python 3.11, 3.12 and 3.13. Tests use no network.
 - **Data refresh** (`refresh.yml`). Weekdays at 22:30 UTC, on demand, and when the
-  pipeline's code changes. It runs `refresh`, `check`, `export`, `model`, `options` and `backtest`,
+  pipeline's code changes. It runs `refresh`, `check`, `export`, `model`, `options`, `backtest` and `forecast`,
   then `simulate`, `reconcile`, `execution` and `risk` on the new prices. It writes the
-  results to the run summary, and keeps the seven workbooks and the logs as a run artifact
+  results to the run summary, and keeps the eight workbooks and the logs as a run artifact
   for 30 days. Each run adds a day's option quotes to the stored snapshots. A failed
   download or a control error fails the run, and GitHub's default notifications email
   the failure. The database is carried between runs in the Actions cache, so revisions
@@ -769,6 +836,10 @@ Two GitHub Actions workflows, in `.github/workflows/`.
   sessions a month around each roll, and large moves in those sessions, such as crude's
   in April 2020, are missed in both directions. Signals use EIA's latest revisions, not
   the weekly figures as first published.
+- The storage forecast uses national weather, so a cold Northeast and a mild South can
+  cancel, and it cannot see supply shocks or EIA's reclassifications between storage
+  categories. It is not compared with analysts' consensus, which is not freely
+  available.
 - Coverage is US only. Distillate is the US total plus the East Coast; regional
   balances (PADDs 2–5) are not modeled.
 - The dashboard is not hosted. It runs locally on a downloaded store.
@@ -832,6 +903,7 @@ src/commodity_platform/
   execution/                   execution quality: costs, liquidity, outliers, report
   risk/                        limits, pre-trade checks, positions and P&L, VaR, alerts
   backtest/                    signal backtests: signals, engine, robustness, report
+  forecast/                    gas storage forecast from degree days, and its report
   equity/                      company models: facts and data checks, drivers, report;
                                options view: implied vol, smile, earnings move, report
   workbook.py                  formatted Excel output for the operations reports

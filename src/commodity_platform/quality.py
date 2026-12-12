@@ -15,6 +15,7 @@ import pandas as pd
 
 from . import db, fundamentals, queries
 from .config import Catalog, Instrument, Series
+from .ingestion import weather
 
 JUMP_WINDOW, JUMP_LIMIT = 60, 8.0
 FLAT_RUN = 5
@@ -173,6 +174,29 @@ def check_distillate_balance(balance: pd.DataFrame) -> Iterator[Finding]:
                       f"distillate balance is off by {recent[ts]:+.1f} kb/d")
 
 
+DEGREE_DAYS_STALE = 6          # published with a two-day lag; allow a missed update or two
+
+
+def check_degree_days(values: pd.Series, series: str, today: date) -> Iterator[Finding]:
+    """Daily degree days: present, current, and with no day missing."""
+    if values.empty:
+        yield Finding("no_data", "error", series, None, "no degree days stored")
+        return
+    age = (pd.Timestamp(today) - values.index[-1]).days
+    if age > DEGREE_DAYS_STALE:
+        yield Finding("stale", "error", series, _day(values.index[-1]),
+                      f"{age} days old, limit {DEGREE_DAYS_STALE}")
+    expected = pd.date_range(values.index[0], values.index[-1], freq="D")
+    for ts in expected.difference(values.index):
+        yield Finding("missing_period", "error", series, _day(ts), "no daily value")
+
+
+def degree_days(conn: sqlite3.Connection, series: str) -> pd.Series:
+    frame = pd.read_sql("SELECT day, value FROM degree_days WHERE series = ? ORDER BY day",
+                        conn, params=(series,), index_col="day", parse_dates=["day"])
+    return frame["value"]
+
+
 def collect(conn: sqlite3.Connection, catalog: Catalog, today: date) -> list[Finding]:
     found: list[Finding] = []
     data = {s.series_id: queries.series(conn, s.series_id) for s in catalog.series}
@@ -183,6 +207,8 @@ def collect(conn: sqlite3.Connection, catalog: Catalog, today: date) -> list[Fin
             found += check_never_exceeds(data[small], data[large])
     found += check_crude_balance(fundamentals.crude_balance(conn))
     found += check_distillate_balance(fundamentals.distillate_balance(conn))
+    for series in weather.SERIES.values():
+        found += check_degree_days(degree_days(conn, series), series, today)
 
     bars = {i.symbol: queries.daily_bars(conn, i.symbol) for i in catalog.instruments}
     for i in catalog.instruments:

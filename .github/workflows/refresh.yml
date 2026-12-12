@@ -1,8 +1,9 @@
 name: Data refresh
 
 # Downloads all data, runs the quality controls, builds the research workbook, the
-# company models, the options view and the signal backtests, then rebuilds the simulated desk on the new
-# prices, reconciles it, measures its execution and runs its risk checks.
+# company models, the options view, the signal backtests and the gas storage forecast,
+# then rebuilds the simulated desk on the new prices, reconciles it, measures its
+# execution and runs its risk checks.
 # The job fails if a download fails or a control finds an error; GitHub's default
 # notifications email the failure. The database is carried between runs in the Actions cache, so
 # revisions are tracked from one run to the next.
@@ -26,6 +27,7 @@ on:
       - "src/commodity_platform/risk/**"
       - "src/commodity_platform/equity/**"
       - "src/commodity_platform/backtest/**"
+      - "src/commodity_platform/forecast/**"
       - "config/limits.toml"
       - "src/commodity_platform/workbook.py"
 
@@ -105,6 +107,12 @@ jobs:
         if: ${{ !cancelled() && steps.refresh.outcome != 'skipped' }}
         run: uv run cplat backtest --out backtest.xlsx 2>&1 | tee backtest.log
 
+      # Real data only: EIA storage and NOAA degree days.
+      - name: Gas storage forecast
+        id: forecast
+        if: ${{ !cancelled() && steps.refresh.outcome != 'skipped' }}
+        run: uv run cplat forecast --out forecast.xlsx 2>&1 | tee forecast.log
+
       # Simulated trades, priced from the data just downloaded.
       - name: Simulated desk, reconciliation, execution quality and risk
         id: recon
@@ -121,7 +129,7 @@ jobs:
           {
             echo "## Data refresh"
             echo "Database restored from cache: ${{ steps.restore.outputs.cache-matched-key || 'no, first run' }}"
-            echo "Refresh: **${{ steps.refresh.outcome }}**, quality controls: **${{ steps.check.outcome }}**, company models: **${{ steps.model.outcome }}**, options: **${{ steps.options.outcome }}**, backtests: **${{ steps.backtest.outcome }}**, reconciliation: **${{ steps.recon.outcome }}**"
+            echo "Refresh: **${{ steps.refresh.outcome }}**, quality controls: **${{ steps.check.outcome }}**, company models: **${{ steps.model.outcome }}**, options: **${{ steps.options.outcome }}**, backtests: **${{ steps.backtest.outcome }}**, storage forecast: **${{ steps.forecast.outcome }}**, reconciliation: **${{ steps.recon.outcome }}**"
             echo '### Quality controls'
             echo '```'
             cat check.log 2>/dev/null || echo "(not run)"
@@ -133,6 +141,10 @@ jobs:
             echo '### Options view'
             echo '```'
             cat options.log 2>/dev/null || echo "(not run)"
+            echo '```'
+            echo '### Gas storage forecast'
+            echo '```'
+            cat forecast.log 2>/dev/null || echo "(not run)"
             echo '```'
             echo '### Signal backtests'
             echo '```'
@@ -163,10 +175,12 @@ jobs:
             model.xlsx
             options.xlsx
             backtest.xlsx
+            forecast.xlsx
             refresh.log
             model.log
             options.log
             backtest.log
+            forecast.log
             check.log
             recon.log
           if-no-files-found: warn

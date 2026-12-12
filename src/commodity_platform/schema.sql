@@ -155,6 +155,16 @@ CREATE TABLE IF NOT EXISTS rate_bars (
     PRIMARY KEY (series, trade_date)
 );
 
+-- Daily population-weighted degree days over the contiguous US (NOAA CPC).
+CREATE TABLE IF NOT EXISTS degree_days (
+    series TEXT NOT NULL,                -- CONUS_HDD or CONUS_CDD
+    day TEXT NOT NULL,
+    value REAL NOT NULL CHECK (value >= 0),
+    first_seen_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (series, day)
+);
+
 -- Append-only audit trail: what a stored number was before the source changed it.
 CREATE TABLE IF NOT EXISTS revisions (
     id INTEGER PRIMARY KEY,

@@ -29,6 +29,8 @@ from commodity_platform.equity import options_report
 from commodity_platform.equity import report as equity_report
 from commodity_platform.execution import report as exec_report
 from commodity_platform.execution import tca
+from commodity_platform.forecast import report as forecast_report
+from commodity_platform.forecast import storage as fs
 from commodity_platform.ingestion.runner import refresh
 from commodity_platform.recon import report as recon_report
 from commodity_platform.risk import report as risk_report
@@ -310,6 +312,68 @@ def distillate_section(snap: dd.Snapshot) -> None:
                    "margin on a barrel turned into diesel.")
 
 
+def forecast_section(snap: dd.Snapshot) -> None:
+    st.subheader("Gas storage forecast")
+    fc = snap.forecast
+    if fc is None:
+        st.info(f"{snap.forecast_error}. The forecast needs EIA storage and NOAA degree "
+                "days.")
+        return
+    acc = fs.accuracy(fc.history).set_index(["method", "season"])
+    model_mae = acc.loc[("Model", "All weeks"), "mae"]
+    naive_mae = acc.loc[("Five-year average", "All weeks"), "mae"]
+    n = fc.next_week
+    cols = st.columns(4)
+    if n is None:
+        cols[0].metric("Next report", "No weather yet",
+                       help="No degree days are published yet for the week after the last "
+                            "report.")
+    else:
+        cols[0].metric(f"Next report, week to {n['week']:%d %b}",
+                       f"{n['forecast']:+.0f} bcf",
+                       f"{n['forecast_miss']:+.0f} vs five-year average", delta_color="off",
+                       delta_arrow="off",
+                       help=f"Due {n['report_day']:%a %d %b} (EIA's usual Thursday). "
+                            f"{n['weather_days']} of 7 days of weather published; any "
+                            "missing day counts at its normal.")
+        cols[1].metric("Five-year average", f"{n['avg_5y_change']:+.0f} bcf",
+                       help="The average change for this week over the previous five "
+                            "years: the market's first guess.")
+        cols[2].metric("Weather effect", f"{n['weather_effect']:+.0f} bcf",
+                       help=f"Heating degree days {n['hdd']:.0f} against a normal of "
+                            f"{n['hdd_normal']:.0f}; cooling {n['cdd']:.0f} against "
+                            f"{n['cdd_normal']:.0f}. Trend effect "
+                            f"{n['trend_effect']:+.0f} bcf.")
+    cols[3].metric("Typical miss", f"{model_mae:.0f} bcf",
+                   f"five-year average {naive_mae:.0f}", delta_color="off", delta_arrow="off",
+                   help=f"Mean absolute error over {len(fc.history)} weeks from "
+                        f"{fc.history.index[0]:%b %Y}, each forecast made the Wednesday "
+                        "before its report.")
+    left, right = st.columns([3, 2])
+    with left:
+        lines = dd.forecast_lines(fc)
+        st.altair_chart(charts.lines(lines, "Weekly change, bcf", "+,.0f",
+                                     charts.with_benchmark(list(lines.columns),
+                                                           "Five-year average"), zero=True),
+                        width="stretch")
+        st.caption("Each forecast made the Wednesday before the report, from that week's "
+                   "heating and cooling degree days against normal and last week's miss, "
+                   "fitted on the five years before it. Real data: EIA and NOAA.")
+    with right:
+        st.markdown("**Mean absolute error, bcf**")
+        table(dd.forecast_accuracy(fc), labels={
+            **forecast_report.LABELS, "all_weeks": "All weeks",
+            "withdrawal": "Nov-Mar", "injection": "Apr-Oct"})
+        st.caption(f"Over {len(fc.history)} weeks from {fc.history.index[0]:%b %Y}. "
+                   "The model calls the side of the five-year average the report lands "
+                   f"on {fs.direction(fc.history):.0%} of the time. Weather explains most "
+                   "of a winter week's miss, and little of a summer one's. Supply shocks "
+                   "the weather cannot show, such as frozen wells in February 2021 and "
+                   "December 2022, give the largest misses.")
+    st.markdown("**Latest weeks**")
+    table(dd.forecast_recent(fc), labels=forecast_report.LABELS)
+
+
 def fundamentals(snap: dd.Snapshot, catalog) -> None:
     if not snap.seasonal:
         st.info("No fundamentals published by this date.")
@@ -363,6 +427,7 @@ def fundamentals(snap: dd.Snapshot, catalog) -> None:
                    "EIA's tables leaves up to about 2.")
 
     distillate_section(snap)
+    forecast_section(snap)
 
     st.subheader("Monthly gas balance, bcf/d")
     gas = snap.tables["Gas balance"]

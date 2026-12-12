@@ -77,6 +77,8 @@ OPTION_QUOTES = Dataset(
                "strike", "bid", "ask", "last", "volume", "open_interest"),
     guard_truncation=False,
 )
+# NOAA revises recent days, so a changed value is a revision.
+DEGREE_DAYS = Dataset("degree_days", "series", "day", ("value",))
 RATE_DAILY = Dataset(
     "rate_bars", "series", "trade_date", ("open", "high", "low", "close"),
     untracked=("volume", "adj_close"),
