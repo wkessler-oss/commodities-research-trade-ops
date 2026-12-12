@@ -11,6 +11,8 @@ from pathlib import Path
 import pandas as pd
 
 from . import db, quality, reports
+from .backtest import report as backtest_report
+from .backtest import run as backtest_run
 from .config import ROOT, db_path, load_catalog
 from .equity import model as equity_model
 from .equity import options as equity_options
@@ -296,6 +298,26 @@ def cmd_options(conn, catalog, args) -> int:
     options_report.to_excel(sheets, options_report.notes(db.utcnow()), path)
     print(f"wrote {path}")
     return 0
+def cmd_backtest(conn, catalog, args) -> int:
+    """Signals from fundamentals and prices, traded on the futures, net of costs."""
+    try:
+        bt = backtest_run.run(conn, catalog, args.as_of)
+    except ValueError as exc:
+        print(exc)
+        return 1
+    sheets = backtest_report.tables(bt)
+    print(f"Signal backtests on real data, {bt.start.date()} to {bt.end.date()}, net of "
+          "costs, each sized to 10% volatility. Data used only once published.")
+    summary = sheets["Summary"]
+    shown = ["strategy", "ann_return", "ann_vol", "sharpe", "t_stat", "max_drawdown",
+             "hit_rate", "time_long", "cost_drag", "long_only_sharpe", "corr_long_only"]
+    print(f"\nPerformance\n{backtest_report.for_terminal(summary[shown])}")
+    print(f"\nRobustness: Sharpe ratio\n{backtest_report.for_terminal(sheets['Robustness'])}")
+    print(f"\nLatest signals\n{backtest_report.for_terminal(sheets['Latest signals'])}")
+    path = args.out or ROOT / "data" / f"backtest_{bt.end.date()}.xlsx"
+    backtest_report.to_excel(sheets, backtest_report.notes(bt, db.utcnow()), path)
+    print(f"wrote {path}")
+    return 0
 
 
 def cmd_dashboard(conn, catalog, args) -> int:
@@ -315,7 +337,7 @@ COMMANDS = {
     "fundamentals": cmd_fundamentals, "prices": cmd_prices, "export": cmd_export,
     "dashboard": cmd_dashboard, "simulate": cmd_simulate, "blotter": cmd_blotter,
     "reconcile": cmd_reconcile, "execution": cmd_execution, "risk": cmd_risk,
-    "model": cmd_model, "options": cmd_options,
+    "model": cmd_model, "options": cmd_options, "backtest": cmd_backtest,
 }
 
 
@@ -325,7 +347,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--as-of", type=date.fromisoformat, metavar="YYYY-MM-DD",
                         help="use only data published by this date (analytics commands)")
     parser.add_argument("--out", type=Path,
-                        help="export, reconcile, execution, risk, model, options: workbook path")
+                        help="export, reconcile, execution, risk, model, options, backtest: "
+                        "workbook path")
     parser.add_argument("--port", type=int, help="dashboard: port to serve on")
     parser.add_argument("--seed", type=int, help="simulate: random seed (default 7)")
     args = parser.parse_args(argv)

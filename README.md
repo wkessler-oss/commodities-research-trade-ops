@@ -25,7 +25,8 @@ labeled as simulated in the database, the command output and this README.
 | LNG exporter, product split, research note and Research tab | Done |
 | Options view: implied volatility and skew around earnings | Done |
 | Third commodity: distillate balance, stocks, diesel crack and futures | Done |
-| Signal backtesting | Planned |
+| Signal backtests: fundamentals and trend, point in time, net of costs | Done |
+| Dashboard Backtests tab | Planned |
 
 ## Quick start
 
@@ -47,6 +48,7 @@ uv run cplat execution      # execution quality against real market data; Excel 
 uv run cplat risk           # positions, P&L, VaR and every limit alert; Excel report
 uv run cplat model          # company models from SEC filings; Excel report
 uv run cplat options        # implied vol, skew and the earnings move; Excel report
+uv run cplat backtest       # signal backtests on the futures, net of costs; Excel report
 uv run pytest
 ```
 
@@ -57,7 +59,7 @@ Without it, the company models use one realization per company. The scheduled wo
 reads it from a repository secret of the same name.
 
 `refresh` and `check` exit non-zero on failure, so they can gate a scheduled job.
-`fundamentals`, `prices` and `export` take `--as-of YYYY-MM-DD` to use only data that
+`fundamentals`, `prices`, `export` and `backtest` take `--as-of YYYY-MM-DD` to use only data that
 had been published by that date.
 
 ## Data layer
@@ -645,6 +647,82 @@ disclosed at results, not in Henry Hub.
   them are small, which is why its median move is not far above an ordinary day's. Breaking the code on purpose in 36 places made the tests fail in all
   of them, after adding tests for eight that first got through.
 
+## Signal backtests (real data)
+
+`backtest/`, run by `cplat backtest`, which prints the results and writes
+`data/backtest_<date>.xlsx`.
+
+Three signals, each traded on crude (CL), gas (NG) and diesel (HO) futures: nine
+strategies, compared over the same window, from July 2015 to December 2026. The five-year
+average needs five years of history from 2010, which sets the start.
+
+- **Signals.** *Stocks vs five-year average*: short when stocks are above it, long when
+  below. *Weekly change vs normal*: the week's stock change against the five-year average
+  change for that week, scaled by its trailing 52-week spread; long after a bigger draw
+  or smaller build than normal. *12-month trend*: long after a rising year, short after a
+  falling one. Only the sign is used, so nothing is fitted, and the rules were fixed
+  before any result was seen.
+- **No look-ahead.** A weekly report is used from its period end plus the series'
+  release lag, a day after EIA usually publishes, at the close of the first session on or
+  after that day. The trend is decided at each week's last session. A position earns from
+  the next session.
+- **Sizing.** Each position targets 10% annual volatility from the future's realized
+  volatility over the 63 sessions to the decision, at most 3x capital.
+- **Returns and the roll.** Front-month returns within one contract. Like the simulated
+  desk, a position leaves each contract three sessions before its last trading day, and
+  earns nothing on those sessions or the roll session after them.
+- **Costs.** One tick of slippage plus 0.5 bp per unit traded, at most 10 bp, and each
+  roll pays to sell one contract and buy the next.
+- **Robustness.** Each Sharpe ratio again with no costs, double costs, acting a week
+  late, and in each half of the window, against a long-only position in the same future
+  sized and costed the same way.
+
+| Strategy | Return a year | Sharpe | t-stat | Max drawdown | Long only: Sharpe | A week late | First half | Second half |
+|---|---|---|---|---|---|---|---|---|
+| CL stocks vs five-year average | −1.8% | −0.18 | −0.60 | −40% | 0.12 | −0.15 | −0.51 | 0.17 |
+| CL weekly change vs normal | −0.4% | −0.04 | −0.12 | −35% | 0.12 | −0.39 | −0.04 | −0.03 |
+| CL 12-month trend | 0.2% | 0.02 | 0.06 | −33% | 0.12 | 0.02 | −0.07 | 0.11 |
+| NG stocks vs five-year average | 0.1% | 0.01 | 0.03 | −26% | −0.10 | 0.06 | 0.16 | −0.15 |
+| NG weekly change vs normal | 0.8% | 0.08 | 0.27 | −23% | −0.10 | 0.26 | 0.33 | −0.18 |
+| NG 12-month trend | −0.8% | −0.08 | −0.28 | −31% | −0.10 | −0.08 | 0.02 | −0.19 |
+| HO stocks vs five-year average | 2.5% | 0.25 | 0.85 | −43% | 0.50 | 0.19 | −0.42 | 0.92 |
+| HO weekly change vs normal | 0.4% | 0.04 | 0.14 | −30% | 0.50 | 0.07 | −0.17 | 0.25 |
+| HO 12-month trend | 2.7% | 0.28 | 0.94 | −22% | 0.50 | 0.05 | 0.19 | 0.37 |
+| All nine, equal weights | 0.4% | 0.10 | 0.35 | −14% | 0.24 | | | |
+
+**What it shows.** None of the nine has an edge that survives scrutiny: every t-statistic
+is below 1, and with nine strategies tested, even a t near 2 could appear by chance. The
+two best, on diesel, mostly ride diesel itself. Diesel futures earned a Sharpe ratio of
+0.50 just by being held, through years of backwardation. The stocks rule was long 71% of
+the time, with a correlation of 0.56 to holding it, and its Sharpe ratio was −0.42 in
+the first half and 0.92 in the second. The diesel trend falls from 0.28 to 0.05 when it
+acts a week late. The weekly-change rules trade most, about 8 to 16 times capital a
+year, and costs take up to 0.5% a year from them. A simple, public, weekly inventory
+signal on front-month futures has not paid since 2015. That is the expected result for
+rules this widely watched, and it is reported as found.
+
+**How it was checked**
+
+- **Point in time.** Rerunning the signals with data cut off at 40 random dates gives
+  exactly the decisions the full run made by each date, for all nine strategies (360
+  comparisons). Tests also check that a report changed after a decision, or a shock to
+  returns from the next session, alters nothing up to that decision, including its size.
+- **The roll.** Holding the front month to expiry first gave gas futures −58% since July
+  2015, against −95% for the gas ETF (UNG). The gap sat almost entirely in each contract's
+  last three sessions: expiring gas contracts squeeze, and the February 2022 contract rose
+  46% on its last day. ETFs roll weeks earlier, and a desk would too. Leaving each
+  contract three sessions before expiry gives −91% against UNG's −95%. Crude differs from
+  the crude ETF (USO), which changed in 2020 to hold later months.
+- Year by year, the futures earned less than the price rise in contango years (diesel
+  +26% in 2016 against a 51% rise) and more in backwardation (+93% in 2022 against 43%),
+  as a holder who rolls would.
+- Tests on hand-made data check each signal's sign, when it is first used (holidays and
+  two reports usable on one day included), the trend window and its minimum history,
+  next-session timing, the volatility target and its cap, trade and roll costs, the
+  sessions that earn nothing, the week-late variant, and every statistic. Breaking the
+  code on purpose in 23 places, three of them look-ahead errors, made the tests fail in
+  all 23, after adding tests for four that first got through.
+
 ## Automation
 
 Two GitHub Actions workflows, in `.github/workflows/`.
@@ -652,9 +730,9 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 - **Tests** (`ci.yml`). On every push and pull request: locked install, `ruff`, and the
   full test suite on Python 3.11, 3.12 and 3.13. Tests use no network.
 - **Data refresh** (`refresh.yml`). Weekdays at 22:30 UTC, on demand, and when the
-  pipeline's code changes. It runs `refresh`, `check`, `export`, `model` and `options`,
+  pipeline's code changes. It runs `refresh`, `check`, `export`, `model`, `options` and `backtest`,
   then `simulate`, `reconcile`, `execution` and `risk` on the new prices. It writes the
-  results to the run summary, and keeps the six workbooks and the logs as a run artifact
+  results to the run summary, and keeps the seven workbooks and the logs as a run artifact
   for 30 days. Each run adds a day's option quotes to the stored snapshots. A failed
   download or a control error fails the run, and GitHub's default notifications email
   the failure. The database is carried between runs in the Actions cache, so revisions
@@ -674,6 +752,10 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 - Roll dates past the last stored session assume weekdays other than US federal holidays
   are trading days. A missing session in the data shifts a computed roll date; the
   `missing_day` check flags such gaps.
+- Backtests use only front-month prices, so a position earns nothing for about four
+  sessions a month around each roll, and large moves in those sessions, such as crude's
+  in April 2020, are missed in both directions. Signals use EIA's latest revisions, not
+  the weekly figures as first published.
 - Coverage is US only. Distillate is the US total plus the East Coast; regional
   balances (PADDs 2–5) are not modeled.
 - The dashboard is not hosted. It runs locally on a downloaded store.
@@ -735,6 +817,7 @@ src/commodity_platform/
   recon/                       reconciliation engine, daily run, engine check, report
   execution/                   execution quality: costs, liquidity, outliers, report
   risk/                        limits, pre-trade checks, positions and P&L, VaR, alerts
+  backtest/                    signal backtests: signals, engine, robustness, report
   equity/                      company models: facts and data checks, drivers, report;
                                options view: implied vol, smile, earnings move, report
   workbook.py                  formatted Excel output for the operations reports
