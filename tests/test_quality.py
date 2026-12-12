@@ -3,6 +3,7 @@ from datetime import UTC, date, datetime
 import numpy as np
 import pandas as pd
 import pytest
+from conftest import put_series
 
 from commodity_platform import quality as q
 
@@ -150,6 +151,36 @@ def test_crude_balance_break_is_an_error_only_in_recent_weeks():
     found = list(q.check_crude_balance(pd.DataFrame({"difference_vs_eia": diff})))
     assert [(f.check, f.severity, f.period) for f in found] == [
         ("balance_break", "error", idx[-3].strftime("%Y-%m-%d"))]
+
+
+def test_distillate_balance_break_is_an_error_only_in_recent_weeks():
+    idx = pd.date_range("2024-01-05", periods=120, freq="7D")
+    residual = pd.Series(0.3, idx)
+    residual.iloc[10] = -12.0    # old: a year and more back
+    residual.iloc[-2] = 5.5      # recent, past the 5 kb/d limit
+    residual.iloc[-5] = -4.9     # recent, inside it
+    found = list(q.check_distillate_balance(pd.DataFrame({"residual": residual})))
+    assert [(f.check, f.severity, f.entity, f.period) for f in found] == [
+        ("balance_break", "error", "distillate_balance", idx[-2].strftime("%Y-%m-%d"))]
+
+
+def test_check_covers_the_distillate_balance_and_east_coast_stocks(conn, catalog):
+    idx = pd.date_range("2026-01-02", "2026-11-27", freq="7D")
+    for sid, value in {"WDIRPUS2": 5000, "WDIIMUS2": 100, "WDIEXUS2": 1300,
+                       "WDIUPUS2": 3800}.items():
+        put_series(conn, sid, pd.Series(float(value), idx))
+    stocks = pd.Series(117_000.0, idx)
+    stocks.iloc[-2] += 7 * 20            # a 20 kb/d build the flows do not explain
+    put_series(conn, "WDISTUS1", stocks)
+    east = pd.Series(30_000.0, idx)
+    east.iloc[-1] = 120_000.0            # more than the US total
+    put_series(conn, "WDISTP11", east)
+    found = q.collect(conn, catalog, TODAY)
+    breaks = {(f.entity, f.period) for f in found if f.check == "balance_break"}
+    week = idx[-2].strftime("%Y-%m-%d")
+    assert ("distillate_balance", week) in breaks
+    assert ("WDISTP11", idx[-1].strftime("%Y-%m-%d")) in {
+        (f.entity, f.period) for f in found if f.check == "component_exceeds_total"}
 
 
 def test_balancing_items_may_be_negative(all_series):

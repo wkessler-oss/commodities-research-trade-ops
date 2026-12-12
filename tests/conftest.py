@@ -1,3 +1,4 @@
+import zlib
 from datetime import UTC, datetime
 
 import numpy as np
@@ -49,10 +50,15 @@ def put_bars(conn, symbol, close: pd.Series, adj_close: pd.Series | None = None)
     db.upsert(conn, db.DAILY, symbol, rows, NOW)
 
 
+def _stream(seed_value, name):
+    """A random stream per entity, so adding to the catalog leaves the others unchanged."""
+    return np.random.default_rng([seed_value, zlib.crc32(name.encode())])
+
+
 def seed(conn, catalog, seed_value=0):
     """Synthetic history for every catalog entry: enough for every analytic to run."""
-    rng = np.random.default_rng(seed_value)
     for s in catalog.series:
+        rng = _stream(seed_value, s.series_id)
         if s.frequency == "weekly":
             idx = pd.date_range("2018-01-05", "2026-11-27", freq="7D")
         elif s.frequency == "monthly":
@@ -63,6 +69,7 @@ def seed(conn, catalog, seed_value=0):
         put_series(conn, s.series_id, pd.Series(np.maximum(level, 1), idx))
     sessions = pd.bdate_range("2018-01-02", "2026-11-30")
     for i in catalog.instruments:
+        rng = _stream(seed_value, i.symbol)
         close = 50 * np.exp(rng.normal(0, 0.01, len(sessions)).cumsum())
         put_bars(conn, i.symbol, pd.Series(close.round(4), sessions))
     return conn
@@ -99,7 +106,7 @@ def put_hourly(conn, symbol, start, end, etf, rng, level=50.0):
 def desk_db(conn, catalog):
     """Seeded history plus two months of hourly bars for every instrument."""
     seed(conn, catalog)
-    rng = np.random.default_rng(3)
     for i in catalog.instruments:
-        put_hourly(conn, i.symbol, "2026-10-01", "2026-11-30", i.asset_class == "etf", rng)
+        put_hourly(conn, i.symbol, "2026-10-01", "2026-11-30", i.asset_class == "etf",
+                   _stream(3, i.symbol))
     return conn

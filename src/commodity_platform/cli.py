@@ -85,6 +85,8 @@ def cmd_fundamentals(conn, catalog, args) -> int:
            t["Monthly snapshot"][columns])
     _print("Crude balance, kbbl/d (last 6 weeks)", t["Crude balance"].tail(6), transpose=True)
     _print("Gas balance, bcf/d (last 6 months)", t["Gas balance"].tail(6), transpose=True)
+    _print("Distillate balance, kbbl/d; stocks kbbl (last 6 weeks)",
+           t["Distillate balance"].tail(6), transpose=True)
     return 0
 
 
@@ -95,6 +97,8 @@ def cmd_prices(conn, catalog, args) -> int:
     _print("Returns exclude roll sessions; volatility annualized", summary, transpose=True)
     _print("Return correlation, last year", t["Correlation 1y"])
     _print("Brent-WTI spot spread, USD/bbl (last 5 days)", t["Brent-WTI spread"].tail(5))
+    _print("Diesel crack, NY Harbor ULSD - WTI spot, USD/bbl (last 5 days)",
+           t["Diesel crack"].tail(5))
     return 0
 
 

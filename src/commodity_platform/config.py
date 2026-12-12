@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-EXPIRY_RULES = {"wti", "henry_hub", "brent"}  # implemented in rolls.py
+EXPIRY_RULES = {"wti", "henry_hub", "brent", "ulsd"}  # implemented in rolls.py
 CATALOG_PATH = ROOT / "config" / "catalog.toml"
 PRODUCTION_UNITS = ("boe", "mcfe")
 COMPANY_KINDS = ("producer", "lng")

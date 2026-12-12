@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from conftest import NOW, put_hourly, seed
+from conftest import NOW, _stream, put_hourly, seed
 from openpyxl import load_workbook
 from streamlit.testing.v1 import AppTest
 
@@ -21,6 +21,7 @@ from commodity_platform.dashboard import tca_view as tv
 from commodity_platform.execution import report as exec_report
 from commodity_platform.recon import run as recon_run
 from commodity_platform.risk import limits as lim
+from commodity_platform.risk import report as risk_report
 from commodity_platform.risk import run as risk_run
 from commodity_platform.trading import simulate
 
@@ -52,9 +53,9 @@ def build_desk(path, reconcile: bool, risk: bool | None = None):
     db.init(conn, catalog)
     seed(conn, catalog)
     quality.run(conn, catalog, NOW)
-    rng = np.random.default_rng(3)
     for i in catalog.instruments:
-        put_hourly(conn, i.symbol, "2026-10-01", "2026-11-30", i.asset_class == "etf", rng)
+        put_hourly(conn, i.symbol, "2026-10-01", "2026-11-30", i.asset_class == "etf",
+                   _stream(3, i.symbol))
     simulate.simulate(conn, catalog, NOISY)
     if reconcile:
         recon_run.reconcile_all(conn)
@@ -182,8 +183,9 @@ def test_desk_headline_and_weekly_value(desk):
     assert h["fill_rate"] < (sent.filled > 0).mean()
     assert h["notional"] == pytest.approx(desk.trades.notional.sum())
     assert h["awaiting_confirmation"] == (desk.trades.status == "ALLOCATED").sum() > 0
-    weekly = dk.weekly_notional(desk.trades, ["CL", "BZ", "NG", "USO", "UNG", "XLE"])
-    assert list(weekly.columns) == ["CL", "BZ", "NG", "USO", "UNG", "XLE"]  # catalog order
+    order = [i.symbol for i in load_catalog().instruments]
+    weekly = dk.weekly_notional(desk.trades, order)
+    assert list(weekly.columns) == order  # catalog order
     assert weekly.to_numpy().sum() == pytest.approx(desk.trades.notional.sum())
     assert (weekly.index.day_of_week == 4).all()                              # week to Friday
     lifecycle = dk.lifecycle_table(desk.status)
@@ -392,6 +394,13 @@ def test_size_groups_read_small_to_large():
 
 
 def test_var_backtest_matches_the_workbook(risk):
+    # Plant two losses past the previous close's VaR, so there are exceptions to line up
+    # whatever the random test history gives.
+    daily_stored = risk.stored["daily"].copy()
+    for i in (5, 12):
+        daily_stored.loc[daily_stored.index[i], "held_pnl"] = -2 * daily_stored.var_99.iloc[i - 1]
+    stored = {**risk.stored, "daily": daily_stored}
+    risk = rv.Risk(risk.run, risk.limits, stored, risk_report.tables(stored, risk.limits))
     test = rv.backtest(risk)
     summary = risk.sheets["VaR backtest"].iloc[0]
     assert len(test) == summary.days and test.exception.sum() == summary.exceptions
@@ -399,7 +408,7 @@ def test_var_backtest_matches_the_workbook(risk):
     # The same days as the workbook's exceptions, dated by the day of the loss.
     hits = pd.to_datetime(risk.sheets["VaR exceptions"].date)
     after = [daily.index[daily.index.get_loc(d) + 1] for d in hits]
-    assert list(test.index[test.exception]) == after and len(after)
+    assert list(test.index[test.exception]) == after and len(after) >= 2
     # The P&L of day t against the VaR at t - 1.
     assert test["var"].iloc[0] == daily.var_99.iloc[0]
     assert test.pnl.iloc[0] == daily.held_pnl.iloc[1]
@@ -515,6 +524,13 @@ def test_balance_rows_are_labeled_and_signed():
     assert [r[1:] for r in rows] == [["Production", "14,065"],
                                      ["Implied stock change", "+346.2"],
                                      ["Computed − published", "-1.29"]]
+    # The distillate balance's own rows.
+    frame = pd.DataFrame({"2026-12-04": [3152.0, -1474.0, 30.044]},
+                         index=pd.Index(["product_supplied", "net_exports", "days_of_supply"],
+                                        name="Week ending"))
+    _, *rows = shown(tables.styled(frame, rows_are_fields=True))
+    assert [r[1:] for r in rows] == [["Product supplied", "3,152"],
+                                     ["Net exports", "-1,474"], ["Days of supply", "30.0"]]
 
 
 def test_timestamps_and_missing_text_are_tidied():
@@ -527,10 +543,12 @@ def test_timestamps_and_missing_text_are_tidied():
 
 
 def test_colour_follows_the_instrument_not_the_selection():
-    everything = ["CL", "BZ", "NG", "USO", "UNG", "XLE"]
+    everything = [i.symbol for i in load_catalog().instruments]
+    assert len(charts.SERIES) >= len(everything)   # every instrument has its own colour
     scale = charts.symbol_scale(everything, ["NG", "XLE"]).to_dict()
     assert scale["domain"] == ["NG", "XLE"]
-    assert scale["range"] == [charts.SERIES[2], charts.SERIES[5]]
+    assert scale["range"] == [charts.SERIES[everything.index("NG")],
+                              charts.SERIES[everything.index("XLE")]]
 
 
 def test_every_chart_compiles():
@@ -588,8 +606,12 @@ def test_page_renders_every_tab(monkeypatch, store):
     # No SEC filings in this store: the Research tab says what to run.
     assert any("run `uv run cplat refresh`" in i.value for i in at.info)
     labels = [m.label for m in at.metric]
-    assert {"WTI", "Brent", "Henry Hub gas", "Errors", "Warnings"} <= set(labels)
-    assert len(at.dataframe) >= 7
+    assert {"WTI", "Brent", "Henry Hub gas", "NY Harbor diesel", "Errors",
+            "Warnings"} <= set(labels)
+    assert "US distillate stocks" in labels                  # a Fundamentals headline
+    assert "Weekly distillate balance, kbbl/d" in [s.value for s in at.subheader]
+    assert any("ULSD − WTI" in m.value for m in at.markdown)
+    assert len(at.dataframe) >= 8
     # Nothing simulated in this store: every desk tab says so, and says how.
     assert sum("Simulated" in w.value for w in at.warning) == 4
     assert any("Run `uv run cplat simulate`" in i.value for i in at.info)

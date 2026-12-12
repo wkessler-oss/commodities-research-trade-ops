@@ -52,6 +52,8 @@ LABELS = {
     "consumption": "Consumption", "net_imports": "Net imports",
     "implied_storage_change": "Implied storage change",
     "actual_storage_change": "Actual storage change", "residual": "Residual",
+    "product_supplied": "Product supplied", "net_exports": "Net exports",
+    "stocks": "Stocks, kbbl", "days_of_supply": "Days of supply",
     # data quality
     "severity": "Severity", "check_name": "Check", "entity": "Entity", "count": "Count",
     "latest": "Latest period", "detail": "Detail", "dataset": "Dataset",
@@ -63,8 +65,8 @@ LABELS = {
 # Fields that are changes or differences, so their sign matters.
 SIGNED = {
     "change", "implied_stock_change", "actual_stock_change", "unaccounted", "eia_unaccounted",
-    "difference_vs_eia", "net_imports", "implied_storage_change", "actual_storage_change",
-    "residual", "signed_quantity",
+    "difference_vs_eia", "net_imports", "net_exports", "implied_storage_change",
+    "actual_storage_change", "residual", "signed_quantity",
     # options: a risk reversal and a move have a direction
     "rr25", "post_rr25", "move",
 }
@@ -91,7 +93,7 @@ WHOLE = {"quantity", "filled", "signed_quantity", "oldest_open", "multiplier",
          "net_quantity", "net_limit", "median_order", "bars", "minutes", "days", "quotes",
          "past_events"}
 ONE_DECIMAL = {"median_days_to_resolve", "avg_open_breaks", "breaks_per_100", "pe",
-               "ev_ebitda", "median_ev_ebitda"}
+               "ev_ebitda", "median_ev_ebitda", "days_of_supply"}
 TWO_DECIMALS = {"range_position", "kupiec_p", "score", "share_price", "eps", "fcf_per_share",
                 "model_elasticity", "beta", "beta_r2", "fit_r2", "realized_price",
                 "unit_cash_cost", "unit_dda", "sales_fixed", "sales_slope", "ebitda_fixed",

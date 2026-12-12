@@ -1,4 +1,5 @@
-"""Fundamentals: stocks against their five-year range, and crude and gas balances.
+"""Fundamentals: stocks against their five-year range, and crude, gas and distillate
+balances.
 
 Every function takes `as_of`, so a backtest sees only what was published by that date.
 """
@@ -23,6 +24,7 @@ MAX_GAP = {"daily": pd.Timedelta(days=7), "weekly": pd.Timedelta(days=10),
 WEEKLY_SNAPSHOT = [
     "WCESTUS1", "W_EPC0_SAX_YCUOK_MBBL", "WCSSTUS1", "NW2_EPG0_SWO_R48_BCF",
     "WCRFPUS2", "WCRIMUS2", "WCREXUS2", "WCRRIUS2", "WPULEUS3",
+    "WDISTUS1", "WDISTP11", "WDIRPUS2", "WDIIMUS2", "WDIEXUS2", "WDIUPUS2",
 ]
 MONTHLY_SNAPSHOT = [
     "N9070US2", "N9140US2", "N3010US2", "N3020US2", "N3035US2", "N3045US2",
@@ -38,6 +40,14 @@ CRUDE_WEEKLY = {
     "spr_stocks": "WCSSTUS1",
     "eia_unaccounted": "WCRAUUS2",
 }
+DISTILLATE_WEEKLY = {
+    "production": "WDIRPUS2",
+    "imports": "WDIIMUS2",
+    "exports": "WDIEXUS2",
+    "product_supplied": "WDIUPUS2",
+    "stocks": "WDISTUS1",
+}
+DEMAND_WEEKS = 4        # days of supply use four-week average demand, as EIA's do
 GAS_MONTHLY = {
     "dry_production": "N9070US2",
     "imports": "N9100US2",
@@ -185,6 +195,28 @@ def crude_balance(conn: sqlite3.Connection, as_of: date | None = None) -> pd.Dat
     out["unaccounted"] = out.actual_stock_change - out.implied_stock_change
     out["eia_unaccounted"] = f.eia_unaccounted
     out["difference_vs_eia"] = out.unaccounted - out.eia_unaccounted
+    return out.iloc[1:]
+
+
+def distillate_balance(conn: sqlite3.Connection, as_of: date | None = None) -> pd.DataFrame:
+    """Weekly US distillate balance in kbbl/d, with stocks in kbbl and days of supply.
+
+    EIA does not measure weekly demand: product supplied is what is left after output,
+    trade and the stock change. So the residual here should be rounding only, and a
+    larger one means a series is wrong or misaligned (`check` tests it).
+    days_of_supply: stocks over four-week average product supplied.
+    """
+    f = _load(conn, DISTILLATE_WEEKLY, as_of).dropna()
+    out = f[["production", "imports", "exports", "product_supplied"]].copy()
+    out["net_exports"] = f.exports - f.imports
+    out["implied_stock_change"] = f.production + f.imports - f.exports - f.product_supplied
+    days = f.index.to_series().diff().dt.days
+    out["actual_stock_change"] = (f.stocks.diff() / 7).where(days == 7)
+    out["residual"] = out.actual_stock_change - out.implied_stock_change
+    out["stocks"] = f.stocks
+    demand = f.product_supplied.rolling(DEMAND_WEEKS).mean()
+    weekly = days.rolling(DEMAND_WEEKS - 1).max() == 7
+    out["days_of_supply"] = (f.stocks / demand).where(weekly)
     return out.iloc[1:]
 
 

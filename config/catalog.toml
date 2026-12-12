@@ -47,6 +47,19 @@ spot_tolerance = 0.35        # cash gas can decouple from futures in cold snaps
 expiry_rule = "henry_hub"
 
 [[instruments]]
+symbol = "HO"
+source_symbol = "HO=F"
+name = "NY Harbor ULSD (diesel), front month"
+asset_class = "future"
+commodity = "distillate"
+unit = "USD/gal"
+multiplier = 42000
+tick = 0.0001
+spot_series = "EER_EPD2DXL0_PF4_Y35NY_DPG"
+spot_tolerance = 0.10        # NY Harbor cash squeezed past this in 2022 and Feb 2014
+expiry_rule = "ulsd"
+
+[[instruments]]
 symbol = "USO"
 source_symbol = "USO"
 name = "Crude oil futures ETF"
@@ -197,6 +210,76 @@ unit_text = "Thousand Barrels per Day"
 release_lag_days = 6
 workbook = "psw01"
 
+# --- Distillate (diesel and heating oil): the third commodity -------------
+# EIA derives weekly product supplied from the other four, so the balance closes to
+# rounding; `check` fails if it does not.
+[[series]]
+series_id = "WDISTUS1"
+area = "pet"
+frequency = "weekly"
+commodity = "distillate"
+category = "stocks"
+name = "US distillate stocks"
+unit = "kbbl"
+unit_text = "Thousand Barrels"
+release_lag_days = 6
+
+[[series]]
+series_id = "WDISTP11"
+area = "pet"
+frequency = "weekly"
+commodity = "distillate"
+category = "stocks"
+name = "East Coast (PADD 1) distillate stocks"
+unit = "kbbl"
+unit_text = "Thousand Barrels"
+release_lag_days = 6
+
+[[series]]
+series_id = "WDIRPUS2"
+area = "pet"
+frequency = "weekly"
+commodity = "distillate"
+category = "supply"
+name = "Refiner and blender distillate output"
+unit = "kbbl/d"
+unit_text = "Thousand Barrels per Day"
+release_lag_days = 6
+
+[[series]]
+series_id = "WDIIMUS2"
+area = "pet"
+frequency = "weekly"
+commodity = "distillate"
+category = "supply"
+name = "US distillate imports (weekly)"
+unit = "kbbl/d"
+unit_text = "Thousand Barrels per Day"
+release_lag_days = 6
+
+[[series]]
+series_id = "WDIEXUS2"
+area = "pet"
+frequency = "weekly"
+commodity = "distillate"
+category = "demand"
+name = "US distillate exports (weekly)"
+unit = "kbbl/d"
+unit_text = "Thousand Barrels per Day"
+release_lag_days = 6
+
+[[series]]
+series_id = "WDIUPUS2"
+area = "pet"
+frequency = "weekly"
+commodity = "distillate"
+category = "demand"
+name = "Distillate product supplied (implied demand)"
+unit = "kbbl/d"
+unit_text = "Thousand Barrels per Day"
+release_lag_days = 6
+
+# --- Crude and gas, monthly; daily spot prices -----------------------------
 [[series]]
 series_id = "MCRFPUS1"
 area = "pet"
@@ -404,6 +487,17 @@ category = "spot"
 name = "Henry Hub spot"
 unit = "USD/MMBtu"
 unit_text = "Dollars per Million Btu"
+release_lag_days = 9
+
+[[series]]
+series_id = "EER_EPD2DXL0_PF4_Y35NY_DPG"
+area = "pet"
+frequency = "daily"
+commodity = "distillate"
+category = "spot"
+name = "NY Harbor ULSD spot"
+unit = "USD/gal"
+unit_text = "Dollars per Gallon"
 release_lag_days = 9
 
 # --- Listed energy companies ----------------------------------------------

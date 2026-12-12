@@ -33,9 +33,11 @@ from commodity_platform.risk import report as risk_report
 from commodity_platform.risk import var as risk_var
 
 # Short labels for the price tiles; the full name is in each tile's help.
-SHORT = {"CL": "WTI", "BZ": "Brent", "NG": "Henry Hub gas", "USO": "Crude ETF (USO)",
+SHORT = {"CL": "WTI", "BZ": "Brent", "NG": "Henry Hub gas", "HO": "NY Harbor diesel",
+         "USO": "Crude ETF (USO)",
          "UNG": "Gas ETF (UNG)", "XLE": "Energy equities (XLE)"}
-HEADLINE = ["WCESTUS1", "W_EPC0_SAX_YCUOK_MBBL", "NW2_EPG0_SWO_R48_BCF", "WCRFPUS2"]
+HEADLINE = ["WCESTUS1", "W_EPC0_SAX_YCUOK_MBBL", "NW2_EPG0_SWO_R48_BCF", "WDISTUS1",
+            "WCRFPUS2"]
 BALANCE_WEEKS, BALANCE_MONTHS = 8, 12
 SIMULATED = ("**Simulated.** Orders, fills, allocations, confirmations, settlements and "
              "counterparty files are synthetic, made by `cplat simulate`. Every price is real "
@@ -259,6 +261,39 @@ def markets(snap: dd.Snapshot, catalog) -> None:
     table(summary.drop(columns=["name"]), scale_by_row=True)
 
 
+def distillate_section(snap: dd.Snapshot) -> None:
+    st.subheader("Weekly distillate balance, kbbl/d")
+    dist = snap.tables["Distillate balance"]
+    if dist.empty:
+        st.info("Not enough weekly data by this date.")
+        return
+    recent = dist.tail(BALANCE_WEEKS)
+    recent.index = recent.index.strftime("%Y-%m-%d")
+    table(recent.T.rename_axis("Week ending"), rows_are_fields=True)
+    st.caption("Diesel and heating oil. Product supplied is EIA's implied demand: output + "
+               "imports − exports − the stock change. So the residual is rounding only; "
+               f"`cplat check` fails if it passes ±{quality.RECONCILE_LIMIT:g} kbbl/d in any "
+               f"of the last {quality.RECONCILE_WEEKS} weeks. Stocks in kbbl.")
+    left, right = st.columns(2)
+    with left:
+        st.markdown("**Days of supply against the five-year range**")
+        cover = snap.tables["Distillate cover vs 5y"]
+        cover = cover[cover.index > cover.index[-1] - pd.DateOffset(years=3)]
+        st.altair_chart(charts.seasonal(cover, "Days", "Days of supply"), width="stretch")
+        st.caption("Stocks over four-week average product supplied: how long stocks would "
+                   "last at recent demand. Low cover tends to come with a wide crack.")
+    with right:
+        st.markdown("**Diesel crack: NY Harbor ULSD − WTI, spot**")
+        crack = snap.tables["Diesel crack"]
+        crack = crack[crack.index > crack.index[-1] - pd.DateOffset(years=3)]
+        crack = crack[["spread", "avg_1y"]].rename(
+            columns={"spread": "Spread", "avg_1y": "1-year average"})
+        st.altair_chart(charts.lines(crack, "USD/bbl", ",.2f", charts.SPREAD_SCALE,
+                                     axis_fmt=",.0f"), width="stretch")
+        st.caption("ULSD spot × 42 gallons minus WTI spot, both from EIA: the refiner's "
+                   "margin on a barrel turned into diesel.")
+
+
 def fundamentals(snap: dd.Snapshot, catalog) -> None:
     if not snap.seasonal:
         st.info("No fundamentals published by this date.")
@@ -310,6 +345,8 @@ def fundamentals(snap: dd.Snapshot, catalog) -> None:
         st.caption(f"`cplat check` fails if any of the last {quality.RECONCILE_WEEKS} weeks "
                    f"is outside ±{quality.RECONCILE_LIMIT:g} kbbl/d (dashed). Rounding in "
                    "EIA's tables leaves up to about 2.")
+
+    distillate_section(snap)
 
     st.subheader("Monthly gas balance, bcf/d")
     gas = snap.tables["Gas balance"]
@@ -1024,8 +1061,8 @@ def main() -> None:
     snap = snapshot(str(path), path.stat().st_mtime, as_of)
 
     st.title("Commodities research platform")
-    st.caption(f"US crude and natural gas. Data {'as of ' + str(as_of) if as_of else 'latest'}"
-               f"; newest stored date {latest}.")
+    st.caption("US crude, natural gas and distillate. Data "
+               f"{'as of ' + str(as_of) if as_of else 'latest'}; newest stored date {latest}.")
     modified = path.stat().st_mtime
     desk = desk_snapshot(str(path), modified)
     (tab_markets, tab_fundamentals, tab_research, tab_trades, tab_execution, tab_risk,

@@ -23,8 +23,9 @@ def test_tables_cover_every_sheet(seeded, catalog):
     sheets = reports.tables(seeded, catalog)
     assert set(sheets) == {
         "Weekly snapshot", "Monthly snapshot", "Crude balance", "Gas balance",
-        "Crude stocks vs 5y", "Gas storage vs 5y", "Prices", "Correlation 1y",
-        "Brent-WTI spread"}
+        "Distillate balance", "Crude stocks vs 5y", "Gas storage vs 5y",
+        "Distillate stocks vs 5y", "Distillate cover vs 5y", "Prices", "Correlation 1y",
+        "Brent-WTI spread", "Diesel crack"}
     assert all(len(frame) for frame in sheets.values())
 
 

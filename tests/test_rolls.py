@@ -29,6 +29,9 @@ def ts(day):
         ("brent", "2026-12-01", "2026-10-30"),
         ("brent", "2016-03-01", "2016-01-29"),    # first contract under the new rule
         ("brent", "2016-02-01", "2016-01-14"),    # old rule; 15 days before is a Sunday
+        ("ulsd", "2027-01-01", "2026-12-31"),     # last session of the month before
+        ("ulsd", "2026-12-01", "2026-11-30"),
+        ("ulsd", "2016-02-01", "2016-01-29"),
     ],
 )
 def test_last_trading_day(rule, contract, expected):
@@ -47,6 +50,7 @@ def test_rules_need_the_calendar_to_cover_the_date():
     assert rolls.wti(ts("2027-01-01"), days) is None       # 25 Dec not covered
     assert rolls.henry_hub(ts("2026-12-01"), days) is None  # November not complete
     assert rolls.brent(ts("2027-01-01"), days) is None
+    assert rolls.ulsd(ts("2026-12-01"), days) is None       # November not complete
 
 
 def test_a_roll_is_caught_before_the_date_its_rule_refers_to():

@@ -6,9 +6,12 @@ import pytest
 from openpyxl import load_workbook
 
 from commodity_platform import cli, queries
+from commodity_platform.config import load_catalog
 from commodity_platform.execution import report, tca
 from commodity_platform.trading import blotter, simulate
 from commodity_platform.trading.simulate import Bar
+
+FUTURES = {i.symbol for i in load_catalog().instruments if i.asset_class == "future"}
 
 T = pd.Timestamp
 
@@ -176,13 +179,12 @@ def test_interval_vwap_recomputed_from_the_raw_bars(desk, costs, catalog):
                                                 / window.volume.sum())
     assert order.market_volume == window.volume.sum()
     # The day VWAP covers the whole US day session.
-    local = raw.index.tz_convert("America/Chicago" if order.symbol in ("CL", "BZ", "NG")
-                                 else "America/New_York")
+    future = order.symbol in FUTURES
+    local = raw.index.tz_convert("America/Chicago" if future else "America/New_York")
     day = raw[(local.date == T(order.trade_date).date()) & (local.time >= (
-        pd.Timestamp("08:00").time() if order.symbol in ("CL", "BZ", "NG")
-        else pd.Timestamp("09:30").time())) & (local.time < (
-            pd.Timestamp("13:30").time() if order.symbol in ("CL", "BZ", "NG")
-            else pd.Timestamp("16:00").time()))]
+        pd.Timestamp("08:00").time() if future else pd.Timestamp("09:30").time()))
+        & (local.time < (pd.Timestamp("13:30").time() if future
+                         else pd.Timestamp("16:00").time()))]
     typical = (day.high + day.low + day.close) / 3
     assert order.day_vwap == pytest.approx((typical * day.volume).sum() / day.volume.sum())
 

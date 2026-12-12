@@ -220,7 +220,9 @@ def test_orders_arrive_in_the_day_session(desk, instruments):
 
 def test_futures_trade_the_front_contract_away_from_expiry(desk, instruments):
     orders = blotter.orders(desk)
-    for symbol in ["CL", "BZ", "NG"]:
+    futures = [s for s, i in instruments.items() if i.asset_class == "future"]
+    assert "HO" in futures
+    for symbol in futures:
         days = queries.daily_bars(desk, symbol).index
         group = orders[orders.symbol == symbol]
         assert len(group)

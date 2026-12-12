@@ -114,17 +114,31 @@ def correlation(returns: pd.DataFrame, sessions: int = TRADING_DAYS) -> pd.DataF
     return recent.corr(min_periods=int(sessions * 0.75))
 
 
+GALLONS_PER_BARREL = 42
+
+
+def _spread(first: pd.Series, second: pd.Series, names: tuple[str, str]) -> pd.DataFrame:
+    frame = pd.concat([first.rename(names[0]), second.rename(names[1])], axis=1, join="inner")
+    frame["spread"] = frame[names[0]] - frame[names[1]]
+    rolling = frame.spread.rolling(TRADING_DAYS, min_periods=200)
+    frame["avg_1y"] = rolling.mean()
+    frame["z_1y"] = (frame.spread - frame.avg_1y) / rolling.std()
+    return frame
+
+
 def brent_wti_spread(conn: sqlite3.Connection, as_of: date | None = None) -> pd.DataFrame:
     """Brent minus WTI from EIA spot prices, which price the same delivery timing.
 
     The front-month futures are not used: Brent and WTI expire on different days, so for
     part of each month their front months are different delivery months.
     """
-    brent = queries.series(conn, "RBRTE", as_of)
-    wti = queries.series(conn, "RWTC", as_of)
-    frame = pd.concat([brent.rename("brent"), wti.rename("wti")], axis=1, join="inner")
-    frame["spread"] = frame.brent - frame.wti
-    rolling = frame.spread.rolling(TRADING_DAYS, min_periods=200)
-    frame["avg_1y"] = rolling.mean()
-    frame["z_1y"] = (frame.spread - frame.avg_1y) / rolling.std()
-    return frame
+    return _spread(queries.series(conn, "RBRTE", as_of), queries.series(conn, "RWTC", as_of),
+                   ("brent", "wti"))
+
+
+def diesel_crack(conn: sqlite3.Connection, as_of: date | None = None) -> pd.DataFrame:
+    """NY Harbor ULSD minus WTI in USD/bbl, from EIA spot prices: the refining margin on
+    diesel. Spot, not futures, for the same reason as the Brent-WTI spread: the two
+    futures expire on different days."""
+    ulsd = queries.series(conn, "EER_EPD2DXL0_PF4_Y35NY_DPG", as_of) * GALLONS_PER_BARREL
+    return _spread(ulsd, queries.series(conn, "RWTC", as_of), ("ulsd", "wti"))

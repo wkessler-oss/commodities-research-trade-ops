@@ -29,6 +29,7 @@ RECONCILE_WEEKS, RECONCILE_LIMIT = 52, 5.0
 # (component, total) pairs reported in the same unit
 NEVER_EXCEEDS = [
     ("W_EPC0_SAX_YCUOK_MBBL", "WCESTUS1"),
+    ("WDISTP11", "WDISTUS1"),
     ("N9133US2", "N9130US2"),
     ("N3010US2", "N9140US2"),
     ("N3020US2", "N9140US2"),
@@ -163,6 +164,15 @@ def check_crude_balance(balance: pd.DataFrame) -> Iterator[Finding]:
                       f"computed unaccounted crude is {recent[ts]:+.1f} kb/d from EIA's")
 
 
+def check_distillate_balance(balance: pd.DataFrame) -> Iterator[Finding]:
+    """Weekly distillate demand is derived from the other series, so the balance must
+    close to rounding; a residual means one of them is wrong or misaligned."""
+    recent = balance.residual.dropna().iloc[-RECONCILE_WEEKS:]
+    for ts in recent.index[recent.abs() > RECONCILE_LIMIT]:
+        yield Finding("balance_break", "error", "distillate_balance", _day(ts),
+                      f"distillate balance is off by {recent[ts]:+.1f} kb/d")
+
+
 def collect(conn: sqlite3.Connection, catalog: Catalog, today: date) -> list[Finding]:
     found: list[Finding] = []
     data = {s.series_id: queries.series(conn, s.series_id) for s in catalog.series}
@@ -172,6 +182,7 @@ def collect(conn: sqlite3.Connection, catalog: Catalog, today: date) -> list[Fin
         if small in data and large in data:
             found += check_never_exceeds(data[small], data[large])
     found += check_crude_balance(fundamentals.crude_balance(conn))
+    found += check_distillate_balance(fundamentals.distillate_balance(conn))
 
     bars = {i.symbol: queries.daily_bars(conn, i.symbol) for i in catalog.instruments}
     for i in catalog.instruments:

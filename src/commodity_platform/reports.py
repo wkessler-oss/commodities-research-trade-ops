@@ -27,7 +27,11 @@ NOTES = [
     ("Crude balance", "kbbl/d. 'unaccounted' is computed here and compared with EIA's "
      "published figure; the platform's check fails if recent weeks differ by over 5 kb/d."),
     ("Gas balance", "bcf/d. The residual is not reconciled to a published figure."),
+    ("Distillate balance", "kbbl/d; stocks in kbbl. EIA derives weekly product supplied "
+     "from the other series, so the residual is rounding; the check fails above 5 kb/d. "
+     "Days of supply: stocks over four-week average product supplied."),
     ("Brent-WTI spread", "EIA spot prices, which compare the same delivery timing."),
+    ("Diesel crack", "NY Harbor ULSD spot (x 42 gallons) minus WTI spot, USD/bbl."),
 ]
 
 
@@ -48,16 +52,22 @@ def tables(
         return frame.rename(columns=lambda c: f"{c} ({unit})" if not is_percent(c) else c)
 
     returns = prices.returns_frame(conn, catalog, as_of)
+    distillate = fu.distillate_balance(conn, as_of)
     return {
         "Weekly snapshot": fu.snapshot(conn, catalog, fu.WEEKLY_SNAPSHOT, as_of),
         "Monthly snapshot": fu.snapshot(conn, catalog, fu.MONTHLY_SNAPSHOT, as_of),
         "Crude balance": fu.crude_balance(conn, as_of),
         "Gas balance": fu.gas_balance(conn, as_of),
+        "Distillate balance": distillate,
         "Crude stocks vs 5y": seasonal_history("WCESTUS1"),
         "Gas storage vs 5y": seasonal_history("NW2_EPG0_SWO_R48_BCF"),
+        "Distillate stocks vs 5y": seasonal_history("WDISTUS1"),
+        # In days. Columns keep their plain names: the dashboard charts this frame.
+        "Distillate cover vs 5y": fu.seasonal(distillate.days_of_supply.dropna(), "weekly"),
         "Prices": prices.summary(conn, catalog, as_of),
         "Correlation 1y": prices.correlation(returns),
         "Brent-WTI spread": prices.brent_wti_spread(conn, as_of),
+        "Diesel crack": prices.diesel_crack(conn, as_of),
     }
 
 

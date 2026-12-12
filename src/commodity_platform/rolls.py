@@ -73,14 +73,22 @@ def brent(contract: pd.Timestamp, sessions: pd.DatetimeIndex) -> pd.Timestamp | 
     return _before(sessions, anchor, 1 if anchor in sessions else 2)
 
 
-RULES: dict[str, Rule] = {"wti": wti, "henry_hub": henry_hub, "brent": brent}
+def ulsd(contract: pd.Timestamp, sessions: pd.DatetimeIndex) -> pd.Timestamp | None:
+    """NYMEX NY Harbor ULSD: the last business day of the month before delivery."""
+    month = _month_sessions(sessions, contract - pd.DateOffset(months=1))
+    return month[-1] if month is not None and len(month) else None
+
+
+RULES: dict[str, Rule] = {"wti": wti, "henry_hub": henry_hub, "brent": brent, "ulsd": ulsd}
 
 # Sessions after each expiry whose returns are unusable. Checked against the stored
 # data: WTI and Henry Hub volume jumps on the first session after expiry in every year.
 # The Brent series repeats the expired contract's price for one extra session in
 # 2013-2018 (median move 0.03-0.15x normal) and switches the session after; from 2019
-# it switches on the first session. Dropping two Brent sessions covers both.
-UNUSABLE_SESSIONS = {"wti": 1, "henry_hub": 1, "brent": 2}
+# it switches on the first session. Dropping two Brent sessions covers both. ULSD
+# switches on the first session too: its median move there is 1.3x normal in 2010-2026,
+# with no stale repeated prices around expiry.
+UNUSABLE_SESSIONS = {"wti": 1, "henry_hub": 1, "brent": 2, "ulsd": 1}
 
 
 def expiries(rule: str, sessions: pd.DatetimeIndex) -> pd.DatetimeIndex:

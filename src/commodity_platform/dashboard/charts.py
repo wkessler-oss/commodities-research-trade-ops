@@ -10,8 +10,9 @@ import altair as alt
 import numpy as np
 import pandas as pd
 
-# Categorical slots in a fixed, colour-vision-checked order.
-SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"]
+# Categorical slots in a fixed, colour-vision-checked order. The seventh (purple) is at
+# least 20 OKLab units from its neighbour under each simulated colour-vision deficiency.
+SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#9b59b6"]
 MUTED = "#8a8a8a"
 BAND = "#9dc8f7"
 NEGATIVE, NEUTRAL, POSITIVE = "#ec4647", "#efefef", "#257de0"

@@ -24,7 +24,8 @@ labeled as simulated in the database, the command output and this README.
 | Equity-linked model: SEC filings, driver model, market comparison | Done |
 | LNG exporter, product split, research note and Research tab | Done |
 | Options view: implied volatility and skew around earnings | Done |
-| Signal backtesting, third commodity | Planned |
+| Third commodity: distillate balance, stocks, diesel crack and futures | Done |
+| Signal backtesting | Planned |
 
 ## Quick start
 
@@ -35,8 +36,8 @@ uv sync
 uv run cplat refresh   # download everything (about 10 seconds)
 uv run cplat check     # run data-quality controls
 uv run cplat status    # what is stored, and how current it is
-uv run cplat fundamentals   # stocks vs five-year range, crude and gas balances
-uv run cplat prices         # returns, volatility, correlation, Brent-WTI spread
+uv run cplat fundamentals   # stocks vs five-year range; crude, gas, distillate balances
+uv run cplat prices         # returns, volatility, correlation, Brent-WTI, diesel crack
 uv run cplat export         # all research tables to data/research_<date>.xlsx
 uv run cplat dashboard      # Streamlit dashboard at http://localhost:8501
 uv run cplat simulate       # rebuild the simulated trading desk (--seed N)
@@ -63,9 +64,9 @@ had been published by that date.
 
 | Data | Coverage | Source |
 |---|---|---|
-| Crude and gas fundamentals: stocks, supply, demand, trade | 10 weekly crude, 1 weekly gas, 5 monthly crude, 10 monthly gas series, from 2010 | US Energy Information Administration |
-| Spot prices: WTI, Brent, Henry Hub | Daily, from 2010 | US Energy Information Administration |
-| Front-month futures (WTI, Brent, Henry Hub) and three energy ETFs | Daily from 2010, hourly for about two years | Yahoo Finance |
+| Crude, gas and distillate fundamentals: stocks, supply, demand, trade | 10 weekly crude, 6 weekly distillate, 1 weekly gas, 5 monthly crude, 10 monthly gas series, from 2010 | US Energy Information Administration |
+| Spot prices: WTI, Brent, Henry Hub, NY Harbor ULSD (diesel) | Daily, from 2010 | US Energy Information Administration |
+| Front-month futures (WTI, Brent, Henry Hub, NY Harbor ULSD) and three energy ETFs | Daily from 2010, hourly for about two years | Yahoo Finance |
 | Three energy companies: financial facts, latest 10-K, and the time of each 8-K with results | As far back as each company's filings go | SEC EDGAR |
 | Their share prices, and the 13-week Treasury bill yield | Daily, from 2010 | Yahoo Finance |
 | Option quotes on their shares: bid, ask, volume, open interest | One snapshot a trading day, from 11 December 2026 | Nasdaq |
@@ -101,6 +102,15 @@ The instruments and series are defined in `config/catalog.toml`. Data lands in S
   commercial plus SPR stocks differs from that by EIA's "unaccounted for crude".
 - **Monthly gas balance (bcf/d).** Dry production, imports, exports and consumption
   against the change in working gas. Monthly totals are converted to daily rates.
+- **Weekly distillate balance (kbbl/d), the third commodity.** Diesel and heating oil:
+  refiner and blender output, imports, exports and product supplied, against the change
+  in US distillate stocks. EIA does not measure weekly demand; product supplied is what
+  the other four leave over. So the balance should close to rounding, and a residual means
+  a series is wrong or misaligned. East Coast (PADD 1) stocks are kept too, because the
+  futures deliver in New York Harbor.
+- **Days of supply.** Distillate stocks over four-week average product supplied, as EIA
+  computes it, against its own five-year range. With the diesel crack (below), it gives
+  the market's read on how tight distillate is.
 
 **How it was checked**
 
@@ -112,20 +122,30 @@ The instruments and series are defined in `config/catalog.toml`. Data lands in S
   3,776 bcf. EIA published 3,778 bcf; its exact interpolation method is not reproduced.
 - The gas balance residual (mean −0.3 bcf/d since 2010) holds EIA's balancing item and
   supplemental fuels. It is not reconciled to a published figure.
+- The distillate balance closes to within 1.3 kb/d, which is rounding, in every week
+  since June 2010 except one: −12 kb/d on 22 Dec 2023, the same week the crude balance
+  misses EIA's figure. `cplat check` fails if any of the latest 52 weeks is more than 5
+  kb/d out. East Coast stocks never exceed the US total.
+- In the week to 4 Dec 2026, US distillate stocks were 112.7 million barrels, 5.3% below
+  the five-year average and at the bottom of its range; East Coast stocks were 17.6%
+  below theirs. Days of supply were 30.0 against a five-year average of 31.5. Since 2010,
+  weekly days of supply and the diesel crack have a correlation of −0.52: low cover comes
+  with a wide margin.
 
 ## Price analytics
 
 `prices.py` and `rolls.py`, shown by `cplat prices`.
 
 - **Returns without roll jumps.** Each future's last trading day is computed from the
-  exchange's rule (NYMEX WTI, NYMEX Henry Hub, ICE Brent before and after its 2016 rule
-  change), using the instrument's own sessions as business days. A return that would
+  exchange's rule (NYMEX WTI, NYMEX Henry Hub, NYMEX NY Harbor ULSD, ICE Brent before
+  and after its 2016 rule change), using the instrument's own sessions as business days. A return that would
   compare two contracts is dropped, as is any return involving a zero or negative price.
   ETF returns use the distribution-adjusted close.
 - **Measures.** Returns over 1 day to 1 year and year to date, 20-day and 1-year
-  annualized volatility, 52-week range, maximum drawdown, return correlations, and the
-  Brent–WTI spread. The spread uses EIA spot prices because the two front-month futures
-  often refer to different delivery months.
+  annualized volatility, 52-week range, maximum drawdown, return correlations, the
+  Brent–WTI spread, and the diesel crack (NY Harbor ULSD × 42 gallons − WTI, USD/bbl).
+  Both spreads use EIA spot prices because the front-month futures often refer to
+  different delivery months.
 
 **How it was checked**
 
@@ -133,6 +153,13 @@ The instruments and series are defined in `config/catalog.toml`. Data lands in S
   data: WTI on 23 Nov, Henry Hub on 27 Nov, and Brent on 2 Nov and 1 Dec 2026.
 - In each of four periods from 2010 to 2026, WTI and Henry Hub volume jumps most on the
   computed first session after expiry, compared with the sessions around it.
+- ULSD switches contracts on the first session after its last trading day (most recently
+  1 Dec 2026). Its median move there is 1.3 times normal over 2010–2026, against 0.9–1.0
+  on the four sessions before, and no expired price is repeated, so one session is dropped
+  per roll.
+- ULSD futures stay within 10% of NY Harbor spot except in squeezes on the physical
+  market: May and October–November 2022, February 2014, March 2015 and January 2026.
+  `check` lists those days as warnings.
 - The Brent series behaves differently by period: in 2013–2018 it repeats the expired
   contract's price for one extra session. So two Brent sessions are dropped per roll,
   which costs one valid return per month since 2019.
@@ -155,7 +182,9 @@ store as the command line, through a read-only connection.
   one colour on every chart, whatever is selected.
 - **Fundamentals.** Headline stocks and production against the five-year average. Any
   headline series against its shaded five-year range. Weekly and monthly snapshot tables,
-  the weekly crude balance with its reconciliation to EIA, and the monthly gas balance.
+  the weekly crude balance with its reconciliation to EIA, the weekly distillate balance
+  with days of supply against its five-year range and the diesel crack, and the monthly
+  gas balance.
 - **Research.** The research note, then the three companies against the market. For any
   one: P/E, free-cash-flow yield, the benchmark price its share price implies, and its
   breakeven; earnings and cash flow per share across benchmark prices, with today's price,
@@ -209,6 +238,8 @@ has none.
 
 ![Fundamentals tab](docs/dashboard-fundamentals.png)
 
+![Distillate on the Fundamentals tab](docs/dashboard-distillate.png)
+
 **How it was checked**
 
 - Tests run the page headlessly (Streamlit's `AppTest`) on synthetic history: every tab
@@ -243,7 +274,7 @@ has none.
 
 `trading/`, run by `cplat simulate` and shown by `cplat blotter`.
 
-A simulated desk trades the three futures and three ETFs over the last six months of
+A simulated desk trades the four futures and three ETFs over the last six months of
 intraday data, about five orders a session across three traders, three brokers and three
 fund accounts. All names are generic. The orders, sizes, timing, allocations and
 operations events are synthetic. **Every price is real.**
@@ -444,8 +475,8 @@ reject the model.
   price to its last mark ($5,557,025.33 on the stored data).
 - Every injected bad order is rejected by the check it was built to fail, and nothing else
   is rejected. Running the simulation with and without bad orders gives identical trades.
-  In the test data, where natural gas is priced near $50, ordinary NG orders exceed the
-  value limit and are rejected and never filled, as they should be.
+  In the test data, where natural gas and diesel are priced near $50, ordinary NG and HO
+  orders exceed the value limit and are rejected and never filled, as they should be.
 - Each pre-trade position warning is recomputed from the fills before the order arrived.
   Each end-of-day warning and breach is checked against the daily numbers, and no alert
   appears where none is due.
@@ -643,7 +674,8 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 - Roll dates past the last stored session assume weekdays other than US federal holidays
   are trading days. A missing session in the data shifts a computed roll date; the
   `missing_day` check flags such gaps.
-- Coverage is US only.
+- Coverage is US only. Distillate is the US total plus the East Coast; regional
+  balances (PADDs 2–5) are not modeled.
 - The dashboard is not hosted. It runs locally on a downloaded store.
 - Simulated fills are drawn uniformly inside each hourly bar's range, so they carry no
   built-in market impact. Allocation, confirmation and settlement timings are stylized.
@@ -691,7 +723,7 @@ src/commodity_platform/
   schema.sql, db.py            storage and revision tracking
   quality.py                   data controls
   queries.py                   read API for analytics and the dashboard
-  fundamentals.py              five-year ranges, crude and gas balances
+  fundamentals.py              five-year ranges; crude, gas and distillate balances
   rolls.py                     futures last trading days
   prices.py                    returns, volatility, correlation, spreads
   reports.py                   terminal tables and Excel export

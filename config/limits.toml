@@ -38,6 +38,10 @@ net_position = 150
 max_order = 100
 net_position = 250
 
+[instrument.HO]
+max_order = 100
+net_position = 125
+
 [instrument.USO]
 max_order = 75_000
 net_position = 300_000

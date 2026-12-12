@@ -8,15 +8,17 @@ from conftest import put_bars
 from openpyxl import load_workbook
 
 from commodity_platform import cli, db
+from commodity_platform.config import load_catalog
 from commodity_platform.risk import book as bk
 from commodity_platform.risk import limits as lim
 from commodity_platform.risk import pretrade, report, run, var
 from commodity_platform.trading import blotter, simulate
 
 LIMITS = lim.load()
-# The test history prices natural gas near $50, ten times its real level, which puts some
-# ordinary NG orders over the order value limit. The desk fixture lifts that limit so only
-# the deliberately bad orders are rejected; a test below keeps it.
+# The test history prices natural gas and diesel near $50, over ten times their real
+# levels, which puts some ordinary NG and HO orders over the order value limit. The desk
+# fixture lifts that limit so only the deliberately bad orders are rejected; a test below
+# keeps it.
 DESK_LIMITS = replace(LIMITS, max_order_notional=1e9)
 
 
@@ -158,9 +160,8 @@ def test_positions_follow_the_allocations(book):
     etf = trades[trades.contract.isna()].groupby(["account_id", "key"]).signed_quantity.sum()
     held = last[last.symbol.isin(["USO", "UNG", "XLE"])].set_index(["account_id", "key"])
     assert held.quantity.to_dict() == {k: v for k, v in etf.items() if v != 0}
-    assert np.allclose(pos.market_value, pos.quantity * pos.mark *
-                       pos.symbol.map({"CL": 1000, "BZ": 1000, "NG": 10000, "USO": 1,
-                                       "UNG": 1, "XLE": 1}))
+    multiplier = {i.symbol: i.multiplier for i in load_catalog().instruments}
+    assert np.allclose(pos.market_value, pos.quantity * pos.mark * pos.symbol.map(multiplier))
 
 
 def test_futures_are_closed_at_their_last_trading_day(book):
@@ -203,7 +204,8 @@ def test_an_ordinary_order_over_a_hard_limit_is_rejected(desk_db, catalog):
     simulate.simulate(desk_db, catalog, simulate.Params(sessions=40, bad_order_rate=0.0))
     orders = blotter.orders(desk_db)
     rejected = orders[orders.status == "REJECTED"]
-    assert len(rejected) and set(rejected.symbol) == {"NG"}     # $50 gas: see DESK_LIMITS
+    # $50 gas and $50 diesel (per gallon): see DESK_LIMITS
+    assert len(rejected) and set(rejected.symbol) <= {"NG", "HO"}
     assert pd.read_sql("SELECT * FROM order_injections", desk_db).empty
     assert not blotter.executions(desk_db).order_id.isin(rejected.order_id).any()
     assert run.run(desk_db, catalog, LIMITS).replay_mismatches == []
@@ -220,7 +222,8 @@ def test_bad_orders_do_not_change_the_rest_of_the_desk(desk_db, catalog):
 
 
 def test_pre_trade_position_uses_only_earlier_fills(desk, catalog):
-    tight = replace(LIMITS, net_position={s: 20.0 if s in ("CL", "BZ", "NG") else 20_000.0
+    futures = {i.symbol for i in catalog.instruments if i.asset_class == "future"}
+    tight = replace(LIMITS, net_position={s: 20.0 if s in futures else 20_000.0
                                           for s in LIMITS.net_position})
     alerts = run.run(desk, catalog, replace(tight, max_order_notional=1e9)).alerts
     positions = alerts[(alerts.stage == "PRE_TRADE") & (alerts.check_name == "NET_POSITION")]

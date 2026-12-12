@@ -133,6 +133,12 @@ def test_gas_balance_in_bcf_per_day(conn):
     assert gas.net_imports.to_numpy() == pytest.approx(-19)
 
 
+def test_every_weekly_series_is_in_the_snapshot(catalog):
+    weekly_ids = {s.series_id for s in catalog.series
+                  if s.frequency == "weekly" and s.category != "balancing"}
+    assert weekly_ids == set(fu.WEEKLY_SNAPSHOT)
+
+
 def test_snapshot_on_seeded_history(seeded, catalog):
     weekly_table = fu.snapshot(seeded, catalog, fu.WEEKLY_SNAPSHOT)
     assert list(weekly_table.index) == fu.WEEKLY_SNAPSHOT
@@ -141,3 +147,61 @@ def test_snapshot_on_seeded_history(seeded, catalog):
     monthly_table = fu.snapshot(seeded, catalog, fu.MONTHLY_SNAPSHOT)
     assert set(monthly_table.unit) == {"bcf/d", "bcf"}
     assert monthly_table.loc["N5020US2", "unit"] == "bcf"
+
+
+def put_distillate(conn, idx, stocks, **overrides):
+    base = {"WDIRPUS2": 5000, "WDIIMUS2": 100, "WDIEXUS2": 1300, "WDIUPUS2": 3900}
+    for sid, value in {**base, **overrides}.items():
+        values = value if isinstance(value, pd.Series) else pd.Series(float(value), idx)
+        put_series(conn, sid, values)
+    put_series(conn, "WDISTUS1", stocks)
+
+
+def test_distillate_balance_closes_and_counts_days_of_supply(conn):
+    idx = weekly("2026-09-04", "2026-11-27")
+    # Flows imply a build of 5000 + 100 - 1300 - 3900 = -100 kbbl/d, i.e. a draw.
+    weeks = np.arange(len(idx))
+    stocks = pd.Series(117_000 - 7 * 100 * weeks, idx, dtype=float)
+    demand = pd.Series(3900.0, idx)
+    demand.iloc[-1] = 4300.0             # last week demand jumps; stocks follow
+    stocks.iloc[-1] = stocks.iloc[-2] - 7 * 500
+    put_distillate(conn, idx, stocks, WDIUPUS2=demand)
+    b = fu.distillate_balance(conn)
+    assert b.index[0] == idx[1]          # the first week has no prior stock level
+    assert b.implied_stock_change.iloc[:-1].eq(-100).all()
+    assert b.implied_stock_change.iloc[-1] == -500
+    assert b.residual.abs().max() == pytest.approx(0)
+    assert b.net_exports.eq(1200).all()
+    # Days of supply: stocks over the four-week average of product supplied.
+    last = stocks.iloc[-1] / np.mean([3900, 3900, 3900, 4300])
+    assert b.days_of_supply.iloc[-1] == pytest.approx(last)
+    assert b.days_of_supply.iloc[:2].isna().all()      # under four weeks of demand
+
+
+def test_distillate_residual_shows_a_misaligned_series(conn):
+    idx = weekly("2026-09-04", "2026-11-27")
+    stocks = pd.Series(117_000.0, idx)
+    shifted = pd.Series(3800.0, idx)
+    shifted.iloc[6] = 4500.0             # one week of demand out of line with the stocks
+    put_distillate(conn, idx, stocks, WDIUPUS2=shifted, WDIRPUS2=5000.0)
+    b = fu.distillate_balance(conn)
+    assert b.residual.loc[idx[6]] == pytest.approx(4500 - 3800)
+    assert b.residual.drop(idx[6]).abs().max() == pytest.approx(0)
+
+
+def test_distillate_missing_week_gives_no_stock_change_or_cover(conn):
+    idx = weekly("2026-09-04", "2026-11-27")
+    gappy = idx.delete(5)
+    put_distillate(conn, idx, pd.Series(117_000.0, gappy))
+    b = fu.distillate_balance(conn)
+    assert np.isnan(b.loc[idx[6], "actual_stock_change"])
+    # Four-week demand that spans the gap is not four weeks: no days of supply.
+    assert b.loc[idx[6]:idx[8], "days_of_supply"].isna().all()
+    assert b.loc[idx[9]:, "days_of_supply"].notna().all()
+
+
+def test_distillate_balance_point_in_time(conn):
+    idx = weekly("2026-10-02", "2026-11-27")
+    put_distillate(conn, idx, pd.Series(117_000.0, idx))
+    assert fu.distillate_balance(conn, as_of=date(2026, 11, 25)).index[-1] == pd.Timestamp(
+        "2026-11-13")

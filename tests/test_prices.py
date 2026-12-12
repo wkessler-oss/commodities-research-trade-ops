@@ -89,6 +89,25 @@ def test_brent_wti_spread_respects_publication_lag(conn):
     assert spread.index[-1] == pd.Timestamp("2026-11-11")  # 9-day lag
 
 
+def test_diesel_crack_is_per_barrel_on_shared_dates(conn):
+    days = pd.bdate_range("2026-11-02", "2026-11-27")
+    put_series(conn, "EER_EPD2DXL0_PF4_Y35NY_DPG", pd.Series(2.5, days))   # USD/gal
+    put_series(conn, "RWTC", pd.Series(60.0, days.delete(3)))
+    crack = prices.diesel_crack(conn)
+    assert (crack.ulsd == 105).all() and (crack.spread == 45).all()   # 2.5 x 42 - 60
+    assert days[3] not in crack.index                                  # no WTI that day
+
+
+def test_ulsd_return_across_a_roll_is_dropped(instruments):
+    # The December contract's last day is Monday 30 November 2026.
+    frame = bars([2.40, 2.41, 2.30, 2.31],
+                 pd.to_datetime(["2026-11-27", "2026-11-30", "2026-12-01", "2026-12-02"]))
+    ret = prices.daily_returns(frame, instruments["HO"])
+    assert np.isnan(ret["2026-12-01"])
+    assert ret["2026-11-30"] == pytest.approx(2.41 / 2.40 - 1)
+    assert ret["2026-12-02"] == pytest.approx(2.31 / 2.30 - 1)
+
+
 def test_correlation_needs_enough_shared_history():
     a = pd.Series(np.random.default_rng(1).normal(size=300))
     frame = pd.DataFrame({"a": a, "b": a * 2, "c": a.where(a.index > 200)})
