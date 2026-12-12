@@ -11,7 +11,9 @@ from openpyxl import load_workbook
 from streamlit.testing.v1 import AppTest
 
 from commodity_platform import db, prices, quality
+from commodity_platform.backtest import run as backtest_run
 from commodity_platform.config import load_catalog
+from commodity_platform.dashboard import backtest_view as bv
 from commodity_platform.dashboard import charts, tables
 from commodity_platform.dashboard import data as dd
 from commodity_platform.dashboard import desk as dk
@@ -601,8 +603,9 @@ def run_app(monkeypatch, path) -> AppTest:
 def test_page_renders_every_tab(monkeypatch, store):
     at = run_app(monkeypatch, store)
     assert not at.exception
-    assert [t.label for t in at.tabs] == ["Markets", "Fundamentals", "Research", "Trades",
-                                          "Execution", "Risk", "Breaks", "Data quality"]
+    assert [t.label for t in at.tabs] == ["Markets", "Fundamentals", "Research",
+                                          "Backtests", "Trades", "Execution", "Risk",
+                                          "Breaks", "Data quality"]
     # No SEC filings in this store: the Research tab says what to run.
     assert any("run `uv run cplat refresh`" in i.value for i in at.info)
     labels = [m.label for m in at.metric]
@@ -797,3 +800,82 @@ def test_research_tab(monkeypatch, research_store, research):
     assert not at.exception
     labels = {m.label for m in at.metric}
     assert {"Next earnings (est.)", "Implied earnings move", "Average past move"} <= labels
+
+
+# --- backtests ------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def backtests(store):
+    conn = dd.connect_read_only(store)
+    yield bv.load(conn, load_catalog(), None)
+    conn.close()
+
+
+def test_backtest_view_agrees_with_the_report(backtests):
+    assert backtests.error is None
+    h = bv.headline(backtests)
+    summary = backtests.sheets["Summary"].set_index("strategy")
+    single = summary[summary.market != "All"]
+    assert h["strategies"] == 9 and h["best_sharpe"] == single.sharpe.max()
+    assert h["evidence"] == (single.t_stat >= 2).sum()
+    assert h["all_sharpe"] == summary.loc["All nine, equal weights", "sharpe"]
+    assert h["evidence_sharpe"] == pytest.approx(2 / np.sqrt(h["years"]))
+    bars = bv.sharpe_bars(backtests)
+    assert bars.strategy.tolist() == single.index.tolist()
+    # Growth of 1 ends where each strategy's net returns compound to.
+    for s in backtests.bt.strategies:
+        wide = bv.growth(backtests, s.market.symbol)
+        net = backtest_run.window(s.daily.net, backtests.bt)
+        assert wide[bv.SHORT[s.signal]].iloc[-1] == pytest.approx((1 + net).prod())
+    assert list(wide.columns) == ["Stocks vs average", "Weekly change", "Trend", bv.LONG_ONLY]
+    name = backtests.bt.strategies[0].name
+    held = bv.position(backtests, name).Position
+    assert held.index[0] == backtests.bt.start and (held.iloc[0] != 0)
+    recent = bv.recent_decisions(backtests, name)
+    assert recent.session.is_monotonic_decreasing and len(recent) == 12
+    assert set(recent.reading) <= {"Long", "Short", "Flat"}
+    card = bv.strategy_card(backtests, name)
+    assert card["sharpe"] == summary.loc[name, "sharpe"] and "week_late" in card
+    book = load_workbook(io.BytesIO(bv.workbook(backtests, NOW)))
+    assert "Robustness" in book.sheetnames
+
+
+def test_backtest_view_without_data(tmp_path):
+    path = tmp_path / "empty.db"
+    conn = db.connect(path)
+    db.init(conn, load_catalog())
+    out = bv.load(conn, load_catalog(), None)
+    assert out.bt is None and "cplat refresh" in out.error
+
+
+def test_backtest_formats():
+    frame = pd.DataFrame({"sharpe": [0.284, -0.18], "ann_return": [0.027, -0.018],
+                          "2021": [0.217, -0.079], "turnover": [2.571, 14.2]})
+    header, *rows = shown(tables.styled(frame, labels=bv.report.LABELS))
+    assert header[1:] == ["Sharpe ratio", "Return a year", "2021",
+                          "Turnover a year (x capital)"]
+    assert rows[0][1:] == ["+0.28", "2.7%", "+21.7%", "2.57"]
+    assert rows[1][1:] == ["-0.18", "-1.8%", "-7.9%", "14.20"]
+
+
+def test_backtests_tab(monkeypatch, store, backtests):
+    at = run_app(monkeypatch, store)
+    assert not at.exception
+    labels = {m.label for m in at.metric}
+    assert {"Window", "Strategies with evidence of an edge", "Best Sharpe ratio",
+            "All nine together"} <= labels
+    assert {"Sharpe ratio by strategy", "Growth of 1, net of costs", "One strategy",
+            "Every strategy"} <= {s.value for s in at.subheader}
+    for symbol in ["NG", "HO"]:
+        at.segmented_control(key="backtest_market").set_value(symbol).run()
+        assert not at.exception
+    last = backtests.bt.strategies[-1].name
+    at.selectbox(key="backtest_strategy").set_value(last).run()
+    assert not at.exception
+    # The cutoff in the sidebar applies: an earlier date gives a shorter window.
+    full = next(m for m in at.metric if m.label == "Window").value
+    at.toggle(key="point_in_time").set_value(True).run()
+    at.date_input(key="as_of").set_value(date(2025, 6, 30)).run()
+    assert not at.exception
+    assert next(m for m in at.metric if m.label == "Window").value != full

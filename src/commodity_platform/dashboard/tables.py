@@ -85,7 +85,9 @@ PERCENTS = {"fill_rate", "clean_first_time", "trades_with_break", "first_recon_b
             "rate", "pre_atm", "post_atm", "expected_move", "expected_move_low",
             "expected_move_high", "median_past_move", "mean_past_move", "post_rr25", "atm",
             "atm_bid", "atm_ask", "half_spread", "put25", "call25", "rr25", "put_skew",
-            "move", "abs_move", "normal_move", "median_abs_move", "front_atm"}
+            "move", "abs_move", "normal_move", "median_abs_move", "front_atm",
+            # backtests
+            "ann_return", "ann_vol", "hit_rate", "time_long", "time_short", "cost_drag"}
 # Shares of market volume are often well under 1%, so they keep two decimals.
 SMALL_PERCENTS = {"participation", "pct_adv", "median_pct_adv", "max_pct_adv",
                   "median_participation", "max_participation"}
@@ -98,7 +100,11 @@ TWO_DECIMALS = {"range_position", "kupiec_p", "score", "share_price", "eps", "fc
                 "model_elasticity", "beta", "beta_r2", "fit_r2", "realized_price",
                 "unit_cash_cost", "unit_dda", "sales_fixed", "sales_slope", "ebitda_fixed",
                 "ebitda_slope", "float_check", "implied_vs_past", "times_normal",
-                "volume_ratio", "forward", "spot"}
+                "volume_ratio", "forward", "spot", "turnover"}
+# Backtest ratios: two decimals, with a sign, since below zero is the point.
+SIGNED_TWO = {"sharpe", "t_stat", "long_only_sharpe", "corr_long_only", "zero_cost",
+              "double_cost", "week_late", "first_half", "second_half", "position",
+              "reading_value"}
 # Benchmark prices in the company models: three decimals, since gas is quoted in them.
 BENCHMARK_PRICES = {"benchmark_price", "benchmark_price_avg", "implied_benchmark",
                     "fcf_breakeven", "dividend_breakeven"}
@@ -131,6 +137,10 @@ def number_format(field: str, scale: np.ndarray, integer: bool = False,
         return "{:,.1f}"
     if field.endswith("_bps"):          # costs in basis points: the sign is the point
         return "{:+,.1f}"
+    if field in SIGNED_TWO:
+        return "{:+,.2f}"
+    if field.isdigit() and len(field) == 4:     # a calendar year's return
+        return "{:+.1%}"
     if field in TWO_DECIMALS:
         return "{:,.2f}"
     if field in WHOLE:

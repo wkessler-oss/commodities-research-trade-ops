@@ -26,7 +26,7 @@ labeled as simulated in the database, the command output and this README.
 | Options view: implied volatility and skew around earnings | Done |
 | Third commodity: distillate balance, stocks, diesel crack and futures | Done |
 | Signal backtests: fundamentals and trend, point in time, net of costs | Done |
-| Dashboard Backtests tab | Planned |
+| Dashboard Backtests tab | Done |
 
 ## Quick start
 
@@ -196,6 +196,14 @@ store as the command line, through a read-only connection.
   implied earnings move against past ones, at-the-money volatility by expiry, the smile
   either side of earnings, the shares on past earnings days and the typical move around
   them, the term structure and skew, and the `cplat options` workbook.
+- **Backtests.** How many of the nine strategies show evidence of an edge (none), the best
+  Sharpe ratio against holding the same future, and all nine together. Each strategy's
+  Sharpe ratio against the line a t-statistic of 2 would need, and growth of 1 for each
+  signal on a chosen future against holding it. For any one strategy: its statistics and
+  robustness, the position it held, and its latest decisions. Then every strategy, the
+  robustness table, the latest signals, returns by calendar year, and the same workbook
+  as `cplat backtest` to download. It follows the sidebar's cutoff, so the backtests can
+  be rerun as of any earlier date.
 - **Trades (simulated).** Orders, fill rate, traded value, and trades awaiting
   confirmation or with a failed settlement. Traded value by week and instrument, orders
   and allocations by lifecycle state, and the blotter, filtered by instrument, status and
@@ -224,15 +232,17 @@ store as the command line, through a read-only connection.
   check, and the same workbook as `cplat reconcile` to download.
 - **Data quality.** Findings from the last `cplat check`, the latest download attempt
   and last success for every dataset, and the revision log.
-- **Point in time.** A sidebar switch views markets and fundamentals as of an earlier
-  date, using the same `as_of` rules as the command line. The other tabs always show the
-  current state.
+- **Point in time.** A sidebar switch views markets, fundamentals and backtests as of an
+  earlier date, using the same `as_of` rules as the command line. The other tabs always
+  show the current state.
 
 The Trades, Execution, Risk and Breaks tabs carry a "Simulated" banner, and say how to
 create the data (`cplat simulate`, then `cplat reconcile` or `cplat risk`) when the store
 has none.
 
 ![Research tab](docs/dashboard-research.png)
+
+![Backtests tab](docs/dashboard-backtests.png)
 
 ![Risk tab](docs/dashboard-risk.png)
 
@@ -261,6 +271,9 @@ has none.
   since one order can fail two checks. An order's day is drawn in the exchange's own
   hours. A risk run made under different limits is shown against those limits, not the
   current config.
+- The Backtests tab agrees with `cplat backtest`: its headline counts, Sharpe ratios and
+  each growth curve's last point match the report, and an earlier cutoff gives a shorter
+  window.
 - The volatility chart's last point equals the price summary's 20-day volatility. The
   growth chart starts at 100 and carries a level across another market's holiday. Number
   formats and colours have their own tests.
@@ -650,7 +663,7 @@ disclosed at results, not in Henry Hub.
 ## Signal backtests (real data)
 
 `backtest/`, run by `cplat backtest`, which prints the results and writes
-`data/backtest_<date>.xlsx`.
+`data/backtest_<date>.xlsx`, and shown on the dashboard's Backtests tab.
 
 Three signals, each traded on crude (CL), gas (NG) and diesel (HO) futures: nine
 strategies, compared over the same window, from July 2015 to December 2026. The five-year
@@ -810,7 +823,8 @@ src/commodity_platform/
   prices.py                    returns, volatility, correlation, spreads
   reports.py                   terminal tables and Excel export
   dashboard/                   Streamlit page (app.py), its data (data.py, desk.py,
-                               research_view.py, tca_view.py, risk_view.py), charts
+                               research_view.py, backtest_view.py, tca_view.py,
+                               risk_view.py), charts
                                and tables
   trading/                     simulated desk: contracts, lifecycle ledger, simulator,
                                counterparty files, blotter views

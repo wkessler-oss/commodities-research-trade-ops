@@ -281,6 +281,12 @@ def test_report_tables_agree(backtest):
     combo = br.combined(backtest, members)
     label = f"{signals.SIGNALS[s.signal]}, all three"
     assert summary.loc[label, "ann_return"] == pytest.approx(engine.stats(combo)["ann_return"])
+    # Its costs and time long are its members' average; no blanks anywhere.
+    assert summary.loc[label, "cost_drag"] == pytest.approx(
+        summary.loc[[m.name for m in members], "cost_drag"].mean())
+    assert summary.loc["All nine, equal weights", "time_long"] == pytest.approx(
+        summary.iloc[:9].time_long.mean())
+    assert not summary.drop(columns=["start", "end"]).isna().any().any()
     latest = t["Latest signals"].set_index("strategy")
     assert set(latest.reading) <= {"Long", "Short", "Flat"}
     for each in backtest.strategies:

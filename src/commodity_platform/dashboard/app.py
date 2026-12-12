@@ -16,7 +16,9 @@ import pandas as pd
 import streamlit as st
 
 from commodity_platform import db, quality
+from commodity_platform.backtest import report as backtest_report
 from commodity_platform.config import db_path, load_catalog
+from commodity_platform.dashboard import backtest_view as bv
 from commodity_platform.dashboard import charts, tables
 from commodity_platform.dashboard import data as dd
 from commodity_platform.dashboard import desk as dk
@@ -85,6 +87,20 @@ def research_workbook(path: str, modified: float) -> bytes:
 @st.cache_data(show_spinner=False, max_entries=2)
 def options_workbook(path: str, modified: float) -> bytes:
     return rs.options_workbook(research_snapshot(path, modified), datetime.now(UTC))
+
+
+@st.cache_data(show_spinner="Running the signal backtests...", max_entries=4)
+def backtest_snapshot(path: str, modified: float, as_of: date | None) -> bv.Backtests:
+    conn = dd.connect_read_only(Path(path))
+    try:
+        return bv.load(conn, load_catalog(), as_of)
+    finally:
+        conn.close()
+
+
+@st.cache_data(show_spinner=False, max_entries=2)
+def backtest_workbook(path: str, modified: float, as_of: date | None) -> bytes:
+    return bv.workbook(backtest_snapshot(path, modified, as_of), datetime.now(UTC))
 
 
 @st.cache_data(show_spinner="Measuring execution quality...", max_entries=4)
@@ -193,8 +209,8 @@ def sidebar(latest: date) -> date | None:
     st.sidebar.divider()
     st.sidebar.caption(
         "Market and fundamental data are real: US Energy Information Administration and "
-        "Yahoo Finance. So is Research, from SEC filings and Nasdaq's option quotes; it "
-        "always uses the latest. The "
+        "Yahoo Finance. Backtests use the same data and follow the cutoff. So is Research, "
+        "from SEC filings and Nasdaq's option quotes; it always uses the latest. The "
         "Trades, Execution, Risk and Breaks tabs are simulated: synthetic trades, priced "
         "from that real data. The cutoff does not apply to them."
     )
@@ -566,6 +582,95 @@ def options_section(r: rs.Research, ticker: str, path: Path) -> None:
     st.download_button(
         "Download the options workbook", options_workbook(str(path), path.stat().st_mtime),
         file_name=f"options_{o.surface.day}.xlsx", icon=":material/download:",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+def backtests(b: bv.Backtests, catalog, path: Path, as_of: date | None) -> None:
+    st.caption("Real data: EIA's weekly stocks and the futures' prices, each report used "
+               "only from the first close after it was published. Follows the cutoff in "
+               "the sidebar. The rules and checks are described in the README.")
+    if b.error:
+        st.info(f"{b.error}. The backtests need stored fundamentals and futures prices: "
+                "run `uv run cplat refresh`.")
+        return
+    h = bv.headline(b)
+    cols = st.columns(4)
+    cols[0].metric("Window", f"{h['years']:.1f} years",
+                   help=f"{h['start']} to {h['end']}: from the first session at which all "
+                        f"{h['strategies']} strategies hold a position.")
+    cols[1].metric("Strategies with evidence of an edge",
+                   f"{h['evidence']} of {h['strategies']}",
+                   help=f"A t-statistic of {bv.T_EVIDENCE:g} or more: over this window, a "
+                        f"Sharpe ratio of {h['evidence_sharpe']:.2f}.")
+    cols[2].metric("Best Sharpe ratio", f"{h['best_sharpe']:+.2f}",
+                   f"long only {h['best_long_only']:+.2f}", delta_color="off",
+                   delta_arrow="off",
+                   help=f"{h['best']}, t-statistic {h['best_t']:+.2f}. Long only: holding "
+                        "the same future, sized and costed the same way.")
+    cols[3].metric("All nine together", f"{h['all_sharpe']:+.2f} Sharpe",
+                   f"{h['all_return']:+.1%} a year", delta_color="off", delta_arrow="off",
+                   help=f"Equal weights. Maximum drawdown {h['all_drawdown']:.1%}.")
+
+    symbols = [i.symbol for i in catalog.instruments]
+    left, right = st.columns([2, 3])
+    with left:
+        st.subheader("Sharpe ratio by strategy")
+        bars = bv.sharpe_bars(b)
+        scale = charts.symbol_scale(symbols, list(dict.fromkeys(bars.market)))
+        st.altair_chart(charts.sharpe_bars(bars, scale, h["evidence_sharpe"]),
+                        width="stretch")
+        st.caption(f"Net of costs, each sized to 10% volatility. Dashed: the Sharpe ratio "
+                   f"that would be a t-statistic of ±{bv.T_EVIDENCE:g} over the window. "
+                   "Nine were tested, so one near the line could still be chance.")
+    with right:
+        markets = list(dict.fromkeys(bars.market))
+        names = {i.symbol: i.name.split(",")[0] for i in catalog.instruments}
+        symbol = st.segmented_control("Future", markets, default=markets[0], required=True,
+                                      format_func=lambda s: f"{s}: {names.get(s, s)}",
+                                      key="backtest_market")
+        st.subheader("Growth of 1, net of costs")
+        wide = bv.growth(b, symbol)
+        line_scale = charts.with_benchmark(list(wide.columns), bv.LONG_ONLY)
+        st.altair_chart(charts.lines(wide, "Growth of 1", ",.2f", line_scale),
+                        width="stretch")
+        st.caption("Long only: always long the same future, sized and costed the same "
+                   "way. A signal adds something only if it beats that, or does as well "
+                   "without being the same bet.")
+
+    st.subheader("One strategy")
+    strategy = st.selectbox("Strategy", bars.strategy.tolist(), key="backtest_strategy")
+    left, right = st.columns([2, 3])
+    with left:
+        card(bv.strategy_card(b, strategy), labels=backtest_report.LABELS)
+    with right:
+        st.markdown("**Position held, × capital**")
+        st.altair_chart(charts.lines(bv.position(b, strategy), "× capital", "+.2f",
+                                     charts.named_scale(["Position"]), zero=True),
+                        width="stretch")
+        st.caption("Long above zero, short below. Sized at each decision to 10% "
+                   "volatility, at most 3x.")
+        st.markdown("**Latest decisions**")
+        table(bv.recent_decisions(b, strategy),
+              labels={**backtest_report.LABELS, "reading_value": "Reading"})
+
+    st.subheader("Every strategy")
+    table(b.sheets["Summary"].drop(columns=["start", "end", "years"]),
+          labels=backtest_report.LABELS)
+    left, right = st.columns(2)
+    with left:
+        st.markdown("**Robustness: Sharpe ratio**")
+        table(b.sheets["Robustness"], labels=backtest_report.LABELS)
+        st.caption("A result from timing errors or luck tends not to survive acting a week "
+                   "late or splitting the window.")
+    with right:
+        st.markdown("**Latest signals**")
+        table(b.sheets["Latest signals"], labels=backtest_report.LABELS)
+    st.markdown("**Return by calendar year**")
+    table(bv.by_year(b).reset_index(), labels=backtest_report.LABELS)
+    st.download_button(
+        "Download the backtest workbook",
+        backtest_workbook(str(path), path.stat().st_mtime, as_of),
+        file_name=f"backtest_{b.bt.end.date()}.xlsx", icon=":material/download:",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
@@ -1065,15 +1170,18 @@ def main() -> None:
                f"{'as of ' + str(as_of) if as_of else 'latest'}; newest stored date {latest}.")
     modified = path.stat().st_mtime
     desk = desk_snapshot(str(path), modified)
-    (tab_markets, tab_fundamentals, tab_research, tab_trades, tab_execution, tab_risk,
-     tab_breaks, tab_quality) = st.tabs(["Markets", "Fundamentals", "Research", "Trades",
-                                         "Execution", "Risk", "Breaks", "Data quality"])
+    (tab_markets, tab_fundamentals, tab_research, tab_backtests, tab_trades, tab_execution,
+     tab_risk, tab_breaks, tab_quality) = st.tabs(
+        ["Markets", "Fundamentals", "Research", "Backtests", "Trades", "Execution", "Risk",
+         "Breaks", "Data quality"])
     with tab_markets:
         markets(snap, catalog)
     with tab_fundamentals:
         fundamentals(snap, catalog)
     with tab_research:
         research(research_snapshot(str(path), modified), path)
+    with tab_backtests:
+        backtests(backtest_snapshot(str(path), modified, as_of), catalog, path, as_of)
     with tab_trades:
         trades(desk, catalog)
     with tab_execution:

@@ -32,6 +32,7 @@ PERCENT = {"ann_return", "ann_vol", "max_drawdown", "hit_rate", "time_long", "ti
            "cost_drag"}
 TWO = {"sharpe", "t_stat", "long_only_sharpe", "corr_long_only", "zero_cost", "double_cost",
        "week_late", "first_half", "second_half", "turnover", "position", "years", "equity"}
+AVERAGED = ["time_long", "time_short", "turnover", "cost_drag"]
 DETAIL = {"stocks_vs_5y": "stocks vs five-year average",
           "weekly_surprise": "change vs normal, in standard deviations",
           "trend_12m": "return over the last 252 sessions"}
@@ -69,12 +70,17 @@ def summary(bt: Backtest) -> pd.DataFrame:
                          window(s.daily.net, bt), window(s.long_only.net, bt), s, bt))
     long_all = pd.concat([window(s.long_only.net, bt) for s in bt.strategies
                           if s.signal == "trend_12m"], axis=1, sort=True).fillna(0).mean(axis=1)
-    for signal, label in SIGNALS.items():
-        members = [s for s in bt.strategies if s.signal == signal]
-        rows.append(_row(f"{label}, all three", "All", label, combined(bt, members),
-                         long_all))
-    rows.append(_row("All nine, equal weights", "All", "All", combined(bt, bt.strategies),
-                     long_all))
+    singles = pd.DataFrame(rows).set_index("strategy")
+    groups = [(f"{label}, all three", label,
+               [s for s in bt.strategies if s.signal == signal])
+              for signal, label in SIGNALS.items()]
+    groups.append(("All nine, equal weights", "All", bt.strategies))
+    for name, label, members in groups:
+        row = _row(name, "All", label, combined(bt, members), long_all)
+        # With equal weights, the combination's costs and turnover are its members'
+        # average (before netting), and so is its time long or short.
+        mean = singles.loc[[m.name for m in members], AVERAGED].mean()
+        rows.append(row | mean.to_dict())
     columns = ["strategy", "market", "signal", "start", "end", "years", "ann_return",
                "ann_vol", "sharpe", "t_stat", "max_drawdown", "hit_rate", "time_long",
                "time_short", "turnover", "cost_drag", "long_only_sharpe", "corr_long_only"]

@@ -33,6 +33,12 @@ def named_scale(names: list[str]) -> alt.Scale:
     return alt.Scale(domain=names, range=SERIES[: len(names)])
 
 
+def with_benchmark(names: list[str], benchmark: str) -> alt.Scale:
+    """Categorical slots in order, with the benchmark in grey."""
+    others = [n for n in names if n != benchmark]
+    return alt.Scale(domain=[*others, benchmark], range=[*SERIES[: len(others)], MUTED])
+
+
 def _long(wide: pd.DataFrame, value: str) -> pd.DataFrame:
     frame = wide.rename_axis("date").reset_index()
     return frame.melt("date", var_name="series", value_name=value).dropna()
@@ -439,3 +445,23 @@ def event_study(frame: pd.DataFrame, normal: float) -> alt.LayerChart:
         y="y:Q", tooltip=[alt.Tooltip("label:N", title="Marker"),
                           alt.Tooltip("y:Q", title="Size", format=".2%")])
     return alt.layer(bars, rule).properties(height=HEIGHT)
+
+
+def sharpe_bars(frame: pd.DataFrame, scale: alt.Scale, evidence: float) -> alt.LayerChart:
+    """Each strategy's Sharpe ratio, coloured by its future, against the Sharpe ratio
+    that would be evidence of an edge over the window (dashed, either side of zero)."""
+    order = frame.strategy.tolist()
+    edge = max(evidence, float(frame.sharpe.abs().max())) * 1.15
+    bars = alt.Chart(frame).mark_bar(cornerRadiusEnd=4).encode(
+        y=alt.Y("strategy:N", sort=order, title=None, axis=alt.Axis(labelLimit=260)),
+        x=alt.X("sharpe:Q", title="Sharpe ratio, net of costs",
+                scale=alt.Scale(domain=[-edge, edge])),
+        color=alt.Color("market:N", title=None, scale=scale, legend=LEGEND),
+        tooltip=[alt.Tooltip("strategy:N", title="Strategy"),
+                 alt.Tooltip("sharpe:Q", format="+.2f", title="Sharpe ratio"),
+                 alt.Tooltip("t_stat:Q", format="+.2f", title="t-statistic"),
+                 alt.Tooltip("long_only_sharpe:Q", format="+.2f",
+                             title="Long only: Sharpe")])
+    rules = alt.Chart(pd.DataFrame({"x": [-evidence, evidence]})).mark_rule(
+        color=MUTED, strokeDash=[5, 4]).encode(x="x:Q")
+    return alt.layer(bars, rules, _zero_rule()).properties(height=alt.Step(26))
