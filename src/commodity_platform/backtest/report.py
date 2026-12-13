@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from .. import workbook
+from ..curves import curve
 from . import engine
 from .run import LATE, Backtest, Strategy, combined, window
 from .signals import MARKETS, SIGNALS
@@ -27,11 +28,15 @@ LABELS = {
     "period": "Data for week ending", "reading": "Signal", "detail": "Reading",
     "position": "Position (x capital)", "week": "Week ending", "equity": "Growth of 1",
     "item": "Item", "detail_is": "Reading is",
+    "roll_sessions": "Sessions skipped", "covered": "With contract 2 prices",
+    "gap_return": "Return in them, a year", "gap_t": "t-statistic of that return",
+    "sharpe_held": "Sharpe, held through rolls",
 }
 PERCENT = {"ann_return", "ann_vol", "max_drawdown", "hit_rate", "time_long", "time_short",
-           "cost_drag"}
+           "cost_drag", "covered", "gap_return"}
 TWO = {"sharpe", "t_stat", "long_only_sharpe", "corr_long_only", "zero_cost", "double_cost",
-       "week_late", "first_half", "second_half", "turnover", "position", "years", "equity"}
+       "week_late", "first_half", "second_half", "turnover", "position", "years", "equity",
+       "sharpe_held", "gap_t"}
 AVERAGED = ["time_long", "time_short", "turnover", "cost_drag"]
 DETAIL = {"stocks_vs_5y": "stocks vs five-year average",
           "weekly_surprise": "change vs normal, in standard deviations",
@@ -153,10 +158,53 @@ def equity(bt: Backtest) -> pd.DataFrame:
     return pd.concat(parts, ignore_index=True)
 
 
+def _gap_row(name: str, daily: pd.DataFrame, rolled: pd.Series, bt: Backtest) -> dict:
+    net = window(daily.net, bt)
+    held = daily.position.shift(1).reindex(net.index)
+    gap = rolled.reindex(net.index.intersection(rolled.index))
+    known = gap.dropna()
+    earned = held.reindex(known.index) * known
+    extra = earned.reindex(net.index).fillna(0.0)
+    years = len(net) / engine.TRADING_DAYS
+    covered = len(known) / len(gap) if len(gap) else np.nan
+    return {"strategy": name, "roll_sessions": len(gap), "covered": covered,
+            # Scaled up from the sessions with prices to all of them.
+            "gap_return": extra.sum() / years / covered if covered else np.nan,
+            # Is that return distinguishable from zero? Over the sessions with prices.
+            "gap_t": (earned.mean() / earned.std() * np.sqrt(len(earned))
+                      if len(earned) > 2 and earned.std() > 0 else np.nan),
+            "ann_return": engine.stats(net).get("ann_return", np.nan),
+            "sharpe": engine.stats(net).get("sharpe", np.nan),
+            "sharpe_held": engine.stats(net + extra).get("sharpe", np.nan)}
+
+
+def roll_gap(bt: Backtest) -> pd.DataFrame:
+    """What the sessions skipped around each expiry would have added had each position
+    rolled into contract 2 instead of stepping aside, where contract 2's price is stored."""
+    rows = []
+    for s in bt.strategies:
+        rows.append(_gap_row(s.name, s.daily, bt.rolled[s.market.symbol], bt))
+    for s in bt.strategies:
+        if s.signal == "trend_12m":       # one long-only benchmark per future
+            rows.append(_gap_row(f"{s.market.symbol} long only", s.long_only,
+                                 bt.rolled[s.market.symbol], bt))
+    return pd.DataFrame(rows)
+
+
+def gap_coverage(bt: Backtest) -> str:
+    parts = []
+    for symbol, rolled in bt.rolled.items():
+        known = rolled.dropna()
+        known = known[(known.index > bt.start) & (known.index <= bt.end)]
+        parts.append(f"{symbol} {curve.spans(known.index)}")
+    return "; ".join(parts)
+
+
 def tables(bt: Backtest) -> dict[str, pd.DataFrame]:
     return {
         "Summary": summary(bt),
         "Robustness": robustness(bt),
+        "Roll gap": roll_gap(bt),
         "By year": by_year(bt),
         "Latest signals": latest(bt),
         "Decisions": decisions(bt),
@@ -189,8 +237,14 @@ def notes(bt: Backtest, generated: datetime) -> pd.DataFrame:
          "realized volatility over the 63 sessions to the decision, at most 3x capital."),
         ("Returns", "Front-month returns within one contract. A position leaves each "
          "contract three sessions before its last trading day, as the simulated desk does, "
-         "and earns nothing on those sessions or the roll session after them: only the "
-         "front month's prices are stored."),
+         "and earns nothing on those sessions or the roll session after them."),
+        ("Roll gap", "What those skipped sessions would have added had each position "
+         "rolled into contract 2 at the same close instead, with the same roll cost. "
+         "Contract 2's settlements come from EIA to April 2024 and from stored contracts "
+         f"since; with prices: {gap_coverage(bt)}. 'Return in them, a year' scales the "
+         "sessions with prices up to all of them; its t-statistic says whether it differs "
+         "from zero (below 2: no). 'Sharpe, held through rolls' adds the known sessions "
+         "only."),
         ("Costs", "Each unit of turnover pays one tick of slippage plus 0.5 bp, at most 10 "
          "bp. Each roll pays to sell one contract and buy the next."),
         ("Robustness", f"Sharpe ratios with no costs, double costs, acting {LATE} sessions "

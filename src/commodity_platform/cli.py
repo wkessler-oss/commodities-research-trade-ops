@@ -14,6 +14,8 @@ from . import db, quality, reports
 from .backtest import report as backtest_report
 from .backtest import run as backtest_run
 from .config import ROOT, db_path, load_catalog
+from .curves import curve as curves_curve
+from .curves import report as curves_report
 from .equity import model as equity_model
 from .equity import options as equity_options
 from .equity import options_report
@@ -64,6 +66,10 @@ def cmd_status(conn, catalog, args) -> int:
                          "ORDER BY commodity, frequency"),
         ("Degree days", "SELECT series, count(*) n, min(day) first, max(day) last "
                         "FROM degree_days GROUP BY series"),
+        ("Futures contract months", "SELECT root, count(DISTINCT contract) months, "
+                                    "min(delivery) first_month, max(delivery) last_month, "
+                                    "count(*) n, max(trade_date) last "
+                                    "FROM futures_bars GROUP BY root"),
         ("Revisions", "SELECT dataset, entity, count(*) n, max(detected_at) last "
                       "FROM revisions GROUP BY dataset, entity"),
     ):
@@ -317,6 +323,9 @@ def cmd_backtest(conn, catalog, args) -> int:
              "hit_rate", "time_long", "cost_drag", "long_only_sharpe", "corr_long_only"]
     print(f"\nPerformance\n{backtest_report.for_terminal(summary[shown])}")
     print(f"\nRobustness: Sharpe ratio\n{backtest_report.for_terminal(sheets['Robustness'])}")
+    print(f"\nRoll gap: sessions skipped around expiries, had positions held contract 2 "
+          f"({backtest_report.gap_coverage(bt)})\n"
+          f"{backtest_report.for_terminal(sheets['Roll gap'])}")
     print(f"\nLatest signals\n{backtest_report.for_terminal(sheets['Latest signals'])}")
     path = args.out or ROOT / "data" / f"backtest_{bt.end.date()}.xlsx"
     backtest_report.to_excel(sheets, backtest_report.notes(bt, db.utcnow()), path)
@@ -346,6 +355,30 @@ def cmd_forecast(conn, catalog, args) -> int:
     return 0
 
 
+def cmd_curves(conn, catalog, args) -> int:
+    """Each future's curve: contango or backwardation, carry, spreads and how it moved."""
+    try:
+        c = curves_curve.run(conn, catalog, args.as_of)
+    except ValueError as exc:
+        print(exc)
+        return 1
+    sheets = curves_report.tables(c)
+    places = curves_report.decimals(c)
+    print(f"Futures curves from real settlements, {c.last.date()}.")
+    print(f"\nStructure\n{curves_report.for_terminal(sheets['Structure'], places)}")
+    print(f"\nSpreads, front minus later month\n"
+          f"{curves_report.for_terminal(sheets['Spreads'], places)}")
+    shown = sheets["Curves"]
+    shown = shown[shown.position.isin([1, 2, 3, 7, 13])]
+    print("\nCurves and their moves\n" + curves_report.for_terminal(
+        shown[["symbol", "contract", "position", "price", "chg_week_ago", "chg_month_ago",
+               "chg_year_ago"]], places))
+    path = args.out or ROOT / "data" / f"curves_{c.last.date()}.xlsx"
+    curves_report.to_excel(sheets, curves_report.notes(c, db.utcnow()), path)
+    print(f"wrote {path}")
+    return 0
+
+
 def cmd_dashboard(conn, catalog, args) -> int:
     """Start the Streamlit dashboard on the same store. Stops with Ctrl+C."""
     app = Path(__file__).with_name("dashboard") / "app.py"
@@ -364,7 +397,7 @@ COMMANDS = {
     "dashboard": cmd_dashboard, "simulate": cmd_simulate, "blotter": cmd_blotter,
     "reconcile": cmd_reconcile, "execution": cmd_execution, "risk": cmd_risk,
     "model": cmd_model, "options": cmd_options, "backtest": cmd_backtest,
-    "forecast": cmd_forecast,
+    "forecast": cmd_forecast, "curves": cmd_curves,
 }
 
 
@@ -375,7 +408,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="use only data published by this date (analytics commands)")
     parser.add_argument("--out", type=Path,
                         help="export, reconcile, execution, risk, model, options, backtest, "
-                        "forecast: workbook path")
+                        "forecast, curves: workbook path")
     parser.add_argument("--port", type=int, help="dashboard: port to serve on")
     parser.add_argument("--seed", type=int, help="simulate: random seed (default 7)")
     args = parser.parse_args(argv)

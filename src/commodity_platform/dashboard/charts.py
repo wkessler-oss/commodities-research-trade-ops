@@ -465,3 +465,36 @@ def sharpe_bars(frame: pd.DataFrame, scale: alt.Scale, evidence: float) -> alt.L
     rules = alt.Chart(pd.DataFrame({"x": [-evidence, evidence]})).mark_rule(
         color=MUTED, strokeDash=[5, 4]).encode(x="x:Q")
     return alt.layer(bars, rules, _zero_rule()).properties(height=alt.Step(26))
+
+
+def forward_curve(wide: pd.DataFrame, unit: str, fmt: str, scale: alt.Scale) -> alt.LayerChart:
+    """Settlement by delivery month, one line per date the curve is taken on."""
+    frame = wide.rename_axis("delivery").reset_index()
+    long = frame.melt("delivery", var_name="series", value_name="value").dropna()
+    line = alt.Chart(long).mark_line(strokeWidth=2, point=alt.OverlayMarkDef(size=36)).encode(
+        x=alt.X("delivery:T", title="Delivery month",
+                axis=alt.Axis(format="%b %y", labelOverlap=True)),
+        y=alt.Y("value:Q", title=unit, scale=alt.Scale(zero=False),
+                axis=alt.Axis(format=fmt)),
+        color=alt.Color("series:N", title=None, scale=scale, legend=LEGEND),
+        tooltip=[alt.Tooltip("delivery:T", format="%b %Y", title="Delivery"),
+                 alt.Tooltip("series:N", title="Curve on"),
+                 alt.Tooltip("value:Q", format=fmt, title=unit)])
+    return alt.layer(line).properties(height=HEIGHT)
+
+
+def lines_with_gaps(wide: pd.DataFrame, title: str, fmt: str, scale: alt.Scale,
+                    gap_days: int = 30) -> alt.LayerChart:
+    """Like `lines`, but a series with no values for more than `gap_days` is drawn in
+    pieces, so a stretch without data shows as a gap rather than a straight line."""
+    long = _long(wide, "value").sort_values(["series", "date"])
+    jumps = long.groupby("series").date.diff() > pd.Timedelta(days=gap_days)
+    long["piece"] = jumps.astype(int).groupby(long.series).cumsum()
+    line = alt.Chart(long).mark_line(strokeWidth=2).encode(
+        x=alt.X("date:T", axis=DATE_AXIS),
+        y=alt.Y("value:Q", title=title, axis=alt.Axis(format=fmt)),
+        color=alt.Color("series:N", title=None, scale=scale, legend=LEGEND),
+        detail="piece:N",
+    )
+    zero = alt.Chart(pd.DataFrame({"z": [0]})).mark_rule(color=MUTED).encode(y="z:Q")
+    return alt.layer(zero, line, *_crosshair(wide, fmt)).properties(height=HEIGHT)

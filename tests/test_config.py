@@ -27,6 +27,12 @@ def test_catalog_loads(catalog):
         ('expiry_rule = "wti"', 'expiry_rule = "cbot"', "unknown expiry_rule"),
         ('series_id = "WCRAUUS2"\narea = "pet"\nfrequency = "weekly"',
          'series_id = "WCRAUUS2"\narea = "pet"\nfrequency = "monthly"', "weekly series only"),
+        ('contract_symbol = "CL{code}.NYM"', 'contract_symbol = "CLF27.NYM"', "placeholder"),
+        ("curve_months = 13", "curve_months = 2", "at least 3"),
+        ('symbol = "USO"', 'symbol = "USO"\ncurve_months = 13', "need a contract_symbol"),
+        ('nearby_series = ["RCLC2", "RCLC3"]', 'nearby_series = ["RCLC9"]',
+         "unknown nearby_series"),
+        ("ended = 2024-04-05", 'ended = "April 2024"', "must be a date"),
     ],
 )
 def test_bad_catalog_is_rejected(tmp_path, old, new, message):

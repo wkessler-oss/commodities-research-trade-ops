@@ -15,6 +15,7 @@ import pandas as pd
 from .. import fundamentals as fu
 from .. import prices, reports
 from ..config import Catalog
+from ..curves import curve
 from ..forecast import storage
 
 WINDOWS = {"1M": 1, "3M": 3, "6M": 6, "1Y": 12, "3Y": 36, "5Y": 60}
@@ -64,6 +65,8 @@ class Snapshot:
     revisions: pd.DataFrame
     forecast: storage.Forecast | None = None
     forecast_error: str | None = None
+    curves: curve.Curves | None = None
+    curves_error: str | None = None
 
 
 def load(conn: sqlite3.Connection, catalog: Catalog, as_of: date | None) -> Snapshot:
@@ -77,6 +80,10 @@ def load(conn: sqlite3.Connection, catalog: Catalog, as_of: date | None) -> Snap
         forecast, forecast_error = storage.run(conn, catalog, as_of), None
     except (ValueError, sqlite3.OperationalError) as exc:
         forecast, forecast_error = None, str(exc)
+    try:
+        curves, curves_error = curve.run(conn, catalog, as_of), None
+    except (ValueError, sqlite3.OperationalError) as exc:
+        curves, curves_error = None, str(exc)
     ran_at, findings = latest_check(conn)
     own_returns = {
         i.symbol: prices.daily_returns(prices.bars_as_of(conn, i.symbol, as_of), i)
@@ -93,6 +100,8 @@ def load(conn: sqlite3.Connection, catalog: Catalog, as_of: date | None) -> Snap
         revisions=revisions(conn),
         forecast=forecast,
         forecast_error=forecast_error,
+        curves=curves,
+        curves_error=curves_error,
     )
 
 
@@ -195,13 +204,21 @@ def freshness(conn: sqlite3.Connection, catalog: Catalog) -> pd.DataFrame:
         "UNION ALL SELECT 'hourly_bars', symbol, max(start_utc) FROM hourly_bars GROUP BY symbol "
         "UNION ALL SELECT 'observations', series_id, max(period_end) FROM observations "
         "GROUP BY series_id "
-        "UNION ALL SELECT 'degree_days', series, max(day) FROM degree_days GROUP BY series",
+        "UNION ALL SELECT 'degree_days', series, max(day) FROM degree_days GROUP BY series "
+        # Contract months still to deliver: expired ones stay stored but are not fetched.
+        "UNION ALL SELECT 'futures_bars', contract, max(trade_date) FROM futures_bars f "
+        "GROUP BY contract HAVING max(delivery) >= (SELECT substr(max(trade_date), 1, 7) "
+        "FROM futures_bars g WHERE g.root = f.root)",
         conn,
     )
     names = {i.symbol: i.name for i in catalog.instruments}
     names |= {s.series_id: s.name for s in catalog.series}
     names |= {"CONUS_HDD": "Heating degree days, US population-weighted",
               "CONUS_CDD": "Cooling degree days, US population-weighted"}
+    months = pd.read_sql("SELECT DISTINCT contract, root, delivery FROM futures_bars", conn)
+    roots = {i.symbol: i.name.split(",")[0] for i in catalog.instruments}
+    names |= {r.contract: f"{roots.get(r.root, r.root)}, {pd.Timestamp(r.delivery):%b %Y}"
+              for r in months.itertuples()}
     frame = stored.merge(runs, on=["dataset", "entity"], how="outer")
     frame = frame.merge(ok, on=["dataset", "entity"], how="left")
     frame.insert(2, "name", frame.entity.map(names))

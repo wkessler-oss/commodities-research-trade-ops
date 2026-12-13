@@ -28,6 +28,7 @@ labeled as simulated in the database, the command output and this README.
 | Signal backtests: fundamentals and trend, point in time, net of costs | Done |
 | Dashboard Backtests tab | Done |
 | Gas storage forecast from the weather (NOAA degree days) | Done |
+| Futures curves: single contract months, structure, spreads, the backtests' roll gap | Done |
 
 ## Quick start
 
@@ -51,6 +52,7 @@ uv run cplat model          # company models from SEC filings; Excel report
 uv run cplat options        # implied vol, skew and the earnings move; Excel report
 uv run cplat backtest       # signal backtests on the futures, net of costs; Excel report
 uv run cplat forecast       # next week's gas storage change from the weather; Excel report
+uv run cplat curves         # futures curves: contango, carry, spreads, moves; Excel report
 uv run pytest
 ```
 
@@ -61,8 +63,8 @@ Without it, the company models use one realization per company. The scheduled wo
 reads it from a repository secret of the same name.
 
 `refresh` and `check` exit non-zero on failure, so they can gate a scheduled job.
-`fundamentals`, `prices`, `export`, `backtest` and `forecast` take `--as-of YYYY-MM-DD` to use only data that
-had been published by that date.
+`fundamentals`, `prices`, `export`, `backtest`, `forecast` and `curves` take
+`--as-of YYYY-MM-DD` to use only data that had been published by that date.
 
 ## Data layer
 
@@ -72,6 +74,8 @@ had been published by that date.
 | Heating and cooling degree days, population-weighted over the contiguous US | Daily, from 2005 | NOAA Climate Prediction Center |
 | Spot prices: WTI, Brent, Henry Hub, NY Harbor ULSD (diesel) | Daily, from 2010 | US Energy Information Administration |
 | Front-month futures (WTI, Brent, Henry Hub, NY Harbor ULSD) and three energy ETFs | Daily from 2010, hourly for about two years | Yahoo Finance |
+| The next 13 contract months of each of the four futures | Daily, each from its listing; kept after it expires | Yahoo Finance |
+| Settlements of the second and third futures contracts: WTI, Henry Hub, NY Harbor ULSD | Daily, 2010 to 5 April 2024, when EIA stopped publishing them | US Energy Information Administration |
 | Three energy companies: financial facts, latest 10-K, and the time of each 8-K with results | As far back as each company's filings go | SEC EDGAR |
 | Their share prices, and the 13-week Treasury bill yield | Daily, from 2010 | Yahoo Finance |
 | Option quotes on their shares: bid, ask, volume, open interest | One snapshot a trading day, from 11 December 2026 | Nasdaq |
@@ -91,7 +95,9 @@ The instruments and series are defined in `config/catalog.toml`. Data lands in S
 - **Point-in-time queries.** `queries.series(..., as_of=date)` hides periods not yet
   published on that date, so backtests cannot look ahead.
 - **Logged controls.** `check` tests staleness, gaps, price ranges, outliers, zero volume,
-  futures against spot, and components against totals. Findings are stored; data is never altered.
+  futures against spot, components against totals, each front-month price against its
+  contract's own settlement, and that no month of the latest curve is missing. Findings
+  are stored; data is never altered.
 
 ## Fundamentals
 
@@ -229,6 +235,80 @@ transparent baseline, not a market-grade forecast.
 - The Brent series behaves differently by period: in 2013–2018 it repeats the expired
   contract's price for one extra session. So two Brent sessions are dropped per roll,
   which costs one valid return per month since 2019.
+- Since single contracts are stored (see Futures curves), `check` compares the two every
+  day. On 11 December 2026 the source's continuous Brent moved to the March contract,
+  three weeks before February's last trading day (31 December), so its return that day
+  (−7.9%) includes a roll; February itself fell 6.0%. `check` reports it as a warning.
+
+## Futures curves (real data)
+
+`curves/`, run by `cplat curves`, which prints each future's curve and writes
+`data/curves_<date>.xlsx`, and shown at the foot of the dashboard's Markets tab.
+
+- **Data.** Settlements of the next 13 contract months of WTI, Brent, Henry Hub and NY
+  Harbor ULSD, stored on every refresh with each contract's history back to its listing,
+  and kept after the contract expires and the source stops serving it. EIA's daily
+  settlements of the second and third contracts of WTI, Henry Hub and ULSD cover 2010 to
+  5 April 2024. No free source the platform may use covers the second contract from
+  then until the first stored contracts (October 2026), so that stretch is left blank.
+  Brent's front end starts in November 2026; points further out reach back further,
+  because today's contracts were already trading a year ago.
+- **Which contract.** M1 is the front: the nearest contract whose last trading day, from
+  the exchange's rule, has not passed. Its own settlement is used where stored, and the
+  continuous price otherwise. A contract is not requested on its computed last trading
+  day, which can be a session late around Good Friday.
+- **Shape.** Contango or backwardation at the front (M2 against M1) and a year out (M13,
+  the same calendar month, so gas's winter premium does not count as contango). Carry
+  over 12 months is M1/M13 − 1: what a long position rolled each month earns in a year
+  if the curve keeps its shape. The 12-month strip is the average of the first twelve.
+- **Moves and spreads.** Today's curve against the same delivery months a week, a month,
+  three months and a year ago. M1 minus M2, M3, M7 and M13; gas's March–April spread;
+  and Brent minus WTI for the same delivery month, which the spot spread cannot give.
+
+As of 11 December 2026:
+
+| Future | Front (M1) | M13 | M13 vs front | Carry, 12 months | Front end | A year out |
+|---|---|---|---|---|---|---|
+| WTI, USD/bbl | 77.20 | 68.89 | −10.8% | +12.1% | Flat | Backwardation |
+| Brent, USD/bbl | 84.77 | 73.16 | −13.7% | +15.9% | Backwardation | Backwardation |
+| Henry Hub, USD/MMBtu | 3.971 | 4.590 | +15.6% | −13.5% | Backwardation | Contango |
+| NY Harbor ULSD, USD/gal | 3.2193 | 2.8462 | −11.6% | +13.1% | Flat | Backwardation |
+
+**What it shows.** Oil and diesel are in steep backwardation: if the curves kept their
+shape, a long position rolled monthly would earn 12–16% a year from the roll alone. Gas
+is the reverse a year out. January 2027 trades at $3.97, April at $2.50 once winter is
+over, and January 2028 at $4.59, so a long position pays about 13% a year to roll.
+Brent's premium to WTI narrows along the curve, from $8.22 for February 2027 delivery
+to $4.82 for January 2028.
+
+**The roll gap in the backtests.** The backtests step aside for four sessions around
+each expiry (see Signal backtests). The backtest workbook's Roll gap sheet measures what
+holding contract 2 through them would have added. Over July 2015 to December 2026,
+contract 2's settlements are known for 76–77% of the 548 sessions each strategy skips.
+Holding through them changes returns by between −2.7% and +2.3% a year and Sharpe ratios
+by up to 0.2: diesel's stocks rule falls from 0.24 to 0.04 and gas's rises from 0.01 to
+0.18. Long-only diesel falls from 0.49 to 0.34. None of these differs from zero: the largest
+t-statistic of the gap's return is 1.7 (diesel's stocks rule, −2.7% a year), so the gap
+adds noise rather than a bias, and no strategy comes close to evidence of an edge
+either way.
+
+**How it was checked**
+
+- EIA's first contract matches the stored front month to the tick on 99.9% of WTI days
+  and 99.97% of diesel days in 2010–2024, roll days included (gas differs only by EIA's
+  three-decimal rounding). So EIA's second contract is the one after the stored front.
+- Each stored front contract's settlement equals the continuous price on every session
+  for WTI, gas and diesel, and on all but 11 December 2026 for Brent (above).
+- Back months' closes change from day to day even on days with no recorded volume, so
+  they are exchange settlements, not stale last trades.
+- The rolled return on 18 and 21 March 2019 recomputed by hand from EIA's second
+  contract matches the code exactly.
+- Tests on hand-made data check the contracts requested around each future's last
+  trading day, the front contract against the simulated desk's, which source each point
+  comes from, the blank gap, the shape measures, moves of the same contract, spreads,
+  Brent–WTI by month, the rolled returns before and after expiry, the point-in-time
+  cutoff, and both new checks. Breaking the code on purpose in 42 places made the tests
+  fail in all 42, after adding tests for eight that first got through.
 
 ## Excel export
 
@@ -245,7 +325,10 @@ store as the command line, through a read-only connection.
 - **Markets.** Latest price and 1-day return for each instrument. Growth of 100 and
   20-day realized volatility over a chosen window, the Brent–WTI spot spread against its
   1-year average, return correlations, and the full price summary. Each instrument keeps
-  one colour on every chart, whatever is selected.
+  one colour on every chart, whatever is selected. Then the futures curves: each
+  future's state a year out and its carry, its curve against a month and a year ago,
+  its front end since 2010 with the gap left blank, calendar spreads, and Brent − WTI
+  by delivery month.
 - **Fundamentals.** Headline stocks and production against the five-year average. Any
   headline series against its shaded five-year range. Weekly and monthly snapshot tables,
   the weekly crude balance with its reconciliation to EIA, the weekly distillate balance
@@ -318,6 +401,8 @@ has none.
 ![Distillate on the Fundamentals tab](docs/dashboard-distillate.png)
 
 ![Gas storage forecast on the Fundamentals tab](docs/dashboard-forecast.png)
+
+![Futures curves on the Markets tab](docs/dashboard-curves.png)
 
 **How it was checked**
 
@@ -750,7 +835,8 @@ average needs five years of history from 2010, which sets the start.
   volatility over the 63 sessions to the decision, at most 3x capital.
 - **Returns and the roll.** Front-month returns within one contract. Like the simulated
   desk, a position leaves each contract three sessions before its last trading day, and
-  earns nothing on those sessions or the roll session after them.
+  earns nothing on those sessions or the roll session after them. The Roll gap sheet
+  measures what holding the next contract there would have added (see Futures curves).
 - **Costs.** One tick of slippage plus 0.5 bp per unit traded, at most 10 bp, and each
   roll pays to sell one contract and buy the next.
 - **Robustness.** Each Sharpe ratio again with no costs, double costs, acting a week
@@ -810,9 +896,10 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 - **Tests** (`ci.yml`). On every push and pull request: locked install, `ruff`, and the
   full test suite on Python 3.11, 3.12 and 3.13. Tests use no network.
 - **Data refresh** (`refresh.yml`). Weekdays at 22:30 UTC, on demand, and when the
-  pipeline's code changes. It runs `refresh`, `check`, `export`, `model`, `options`, `backtest` and `forecast`,
-  then `simulate`, `reconcile`, `execution` and `risk` on the new prices. It writes the
-  results to the run summary, and keeps the eight workbooks and the logs as a run artifact
+  pipeline's code changes. It runs `refresh`, `check`, `export`, `model`, `options`,
+  `backtest`, `forecast` and `curves`, then `simulate`, `reconcile`, `execution` and `risk`
+  on the new prices. It writes the results to the run summary, and keeps the nine
+  workbooks and the logs as a run artifact
   for 30 days. Each run adds a day's option quotes to the stored snapshots. A failed
   download or a control error fails the run, and GitHub's default notifications email
   the failure. The database is carried between runs in the Actions cache, so revisions
@@ -820,9 +907,14 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 
 ## Known limits
 
-- Futures are front-month continuous and **not back-adjusted**. Returns skip roll sessions
-  instead, and those sessions count as zero in compounded returns. Price levels and
-  52-week ranges still contain roll jumps.
+- Futures analytics use the front-month continuous series, **not back-adjusted**. Returns
+  skip roll sessions instead, and those sessions count as zero in compounded returns.
+  Price levels and 52-week ranges still contain roll jumps. If the source moves the
+  series to the next contract early, as it did for Brent on 11 December 2026, that day's
+  return includes a roll; `check` warns.
+- The curve's front end (M2, M3) is blank from April 2024 until the stored contracts
+  reach it in late 2026, and starts only in November 2026 for Brent. The stored history
+  of single contracts grows by a day with each refresh.
 - The price endpoint is unofficial and may change or rate-limit. Early Brent history has
   inconsistent and missing bars, which the controls flag.
 - `as_of` uses conservative release lags and the *latest revision* of each value. It does
@@ -832,10 +924,10 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 - Roll dates past the last stored session assume weekdays other than US federal holidays
   are trading days. A missing session in the data shifts a computed roll date; the
   `missing_day` check flags such gaps.
-- Backtests use only front-month prices, so a position earns nothing for about four
-  sessions a month around each roll, and large moves in those sessions, such as crude's
-  in April 2020, are missed in both directions. Signals use EIA's latest revisions, not
-  the weekly figures as first published.
+- Backtests earn nothing for about four sessions a month around each roll. The Roll gap
+  sheet measures what holding the next contract would have added, but only where its
+  prices are stored (about three quarters of those sessions). Signals use EIA's latest
+  revisions, not the weekly figures as first published.
 - The storage forecast uses national weather, so a cold Northeast and a mild South can
   cancel, and it cannot see supply shocks or EIA's reclassifications between storage
   categories. It is not compared with analysts' consensus, which is not freely
@@ -858,8 +950,8 @@ Two GitHub Actions workflows, in `.github/workflows/`.
   missing and one unknown, not as a field break. Confirmations the simulation never sends
   are never chased, so they stay open to the end of the run.
 - The company model compares itself with the share price, not with analysts' consensus,
-  which is not freely available. It uses the front month in place of a futures curve,
-  holds production flat, and leaves out hedges. Realization is one number per company,
+  which is not freely available. It uses the front month, not the futures curve now
+  stored, holds production flat, and leaves out hedges. Realization is one number per company,
   so a shift in product mix or regional basis shows up as model error.
 - The split by product needs `SEC_CONTACT`, because the SEC's archive asks automated
   clients for a contact. The gas producer's 10-K splits production by product but not
@@ -894,8 +986,8 @@ src/commodity_platform/
   prices.py                    returns, volatility, correlation, spreads
   reports.py                   terminal tables and Excel export
   dashboard/                   Streamlit page (app.py), its data (data.py, desk.py,
-                               research_view.py, backtest_view.py, tca_view.py,
-                               risk_view.py), charts
+                               research_view.py, backtest_view.py, curves_view.py,
+                               tca_view.py, risk_view.py), charts
                                and tables
   trading/                     simulated desk: contracts, lifecycle ledger, simulator,
                                counterparty files, blotter views
@@ -904,6 +996,8 @@ src/commodity_platform/
   risk/                        limits, pre-trade checks, positions and P&L, VaR, alerts
   backtest/                    signal backtests: signals, engine, robustness, report
   forecast/                    gas storage forecast from degree days, and its report
+  curves/                      futures curves: contract months, structure, spreads,
+                               the backtests' roll gap inputs, and the report
   equity/                      company models: facts and data checks, drivers, report;
                                options view: implied vol, smile, earnings move, report
   workbook.py                  formatted Excel output for the operations reports

@@ -5,6 +5,10 @@ history_start = "2010-01-01"
 # spot_series / spot_tolerance: EIA spot price used as an independent sanity check.
 # Front-month futures are continuous and NOT roll-adjusted. expiry_rule names the
 # exchange's last-trading-day rule (see rolls.py), used to drop returns that span a roll.
+# contract_symbol / curve_months: the source's symbol for one contract month ({code} is
+# the month letter and two-digit year) and how many months of the curve to store.
+# nearby_series: EIA's daily settlements of the second and third contracts, which give
+# the curve's front end from 2010 until EIA stopped publishing them in April 2024.
 
 [[instruments]]
 symbol = "CL"
@@ -19,6 +23,9 @@ allow_negative = true        # WTI settled below zero in April 2020; that print 
 spot_series = "RWTC"
 spot_tolerance = 0.10
 expiry_rule = "wti"
+contract_symbol = "CL{code}.NYM"   # one contract month, e.g. CLF27.NYM
+curve_months = 13
+nearby_series = ["RCLC2", "RCLC3"]
 
 [[instruments]]
 symbol = "BZ"
@@ -32,6 +39,8 @@ tick = 0.01
 spot_series = "RBRTE"
 spot_tolerance = 0.10
 expiry_rule = "brent"
+contract_symbol = "BZ{code}.NYM"   # one contract month, e.g. BZF27.NYM
+curve_months = 13
 
 [[instruments]]
 symbol = "NG"
@@ -45,6 +54,9 @@ tick = 0.001
 spot_series = "RNGWHHD"
 spot_tolerance = 0.35        # cash gas can decouple from futures in cold snaps
 expiry_rule = "henry_hub"
+contract_symbol = "NG{code}.NYM"   # one contract month, e.g. NGF27.NYM
+curve_months = 13
+nearby_series = ["RNGC2", "RNGC3"]
 
 [[instruments]]
 symbol = "HO"
@@ -58,6 +70,9 @@ tick = 0.0001
 spot_series = "EER_EPD2DXL0_PF4_Y35NY_DPG"
 spot_tolerance = 0.10        # NY Harbor cash squeezed past this in 2022 and Feb 2014
 expiry_rule = "ulsd"
+contract_symbol = "HO{code}.NYM"   # one contract month, e.g. HOF27.NYM
+curve_months = 13
+nearby_series = ["EER_EPD2F_PE2_Y35NY_DPG", "EER_EPD2F_PE3_Y35NY_DPG"]
 
 [[instruments]]
 symbol = "USO"
@@ -499,6 +514,84 @@ name = "NY Harbor ULSD spot"
 unit = "USD/gal"
 unit_text = "Dollars per Gallon"
 release_lag_days = 9
+
+# NYMEX settlements of the second and third contracts, from EIA. EIA stopped publishing
+# futures prices after 5 April 2024; `ended` stops the staleness check failing on them,
+# and a warning is raised if they resume. EIA still calls the diesel contract "No. 2
+# Heating Oil": NYMEX's HO contract has been ultra-low sulfur diesel since May 2013, and
+# EIA's first contract matches the stored front month to the tick on 99.97% of days.
+
+[[series]]
+series_id = "RCLC2"
+area = "pet"
+frequency = "daily"
+commodity = "crude"
+category = "futures"
+name = "WTI futures, contract 2"
+unit = "USD/bbl"
+unit_text = "Dollars per Barrel"
+release_lag_days = 9
+ended = 2024-04-05
+
+[[series]]
+series_id = "RCLC3"
+area = "pet"
+frequency = "daily"
+commodity = "crude"
+category = "futures"
+name = "WTI futures, contract 3"
+unit = "USD/bbl"
+unit_text = "Dollars per Barrel"
+release_lag_days = 9
+ended = 2024-04-05
+
+[[series]]
+series_id = "RNGC2"
+area = "ng"
+frequency = "daily"
+commodity = "gas"
+category = "futures"
+name = "Henry Hub futures, contract 2"
+unit = "USD/MMBtu"
+unit_text = "Dollars per Million Btu"
+release_lag_days = 9
+ended = 2024-04-05
+
+[[series]]
+series_id = "RNGC3"
+area = "ng"
+frequency = "daily"
+commodity = "gas"
+category = "futures"
+name = "Henry Hub futures, contract 3"
+unit = "USD/MMBtu"
+unit_text = "Dollars per Million Btu"
+release_lag_days = 9
+ended = 2024-04-05
+
+[[series]]
+series_id = "EER_EPD2F_PE2_Y35NY_DPG"
+area = "pet"
+frequency = "daily"
+commodity = "distillate"
+category = "futures"
+name = "NY Harbor diesel futures, contract 2"
+unit = "USD/gal"
+unit_text = "Dollars per Gallon"
+release_lag_days = 9
+ended = 2024-04-05
+
+[[series]]
+series_id = "EER_EPD2F_PE3_Y35NY_DPG"
+area = "pet"
+frequency = "daily"
+commodity = "distillate"
+category = "futures"
+name = "NY Harbor diesel futures, contract 3"
+unit = "USD/gal"
+unit_text = "Dollars per Gallon"
+release_lag_days = 9
+ended = 2024-04-05
 
 # --- Listed energy companies ----------------------------------------------
 # Modeled from their SEC filings (XBRL) by `cplat model`; share prices from the same

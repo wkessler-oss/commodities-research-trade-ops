@@ -263,8 +263,8 @@ def test_every_strategy_runs_over_one_window(backtest):
 
 def test_report_tables_agree(backtest):
     t = report.tables(backtest)
-    assert set(t) == {"Summary", "Robustness", "By year", "Latest signals", "Decisions",
-                      "Growth of 1"}
+    assert set(t) == {"Summary", "Robustness", "Roll gap", "By year", "Latest signals",
+                      "Decisions", "Growth of 1"}
     summary = t["Summary"].set_index("strategy")
     assert len(summary) == 9 + 3 + 1
     s = backtest.strategies[0]
@@ -318,7 +318,7 @@ def test_cli_writes_the_workbook(seeded, tmp_path, monkeypatch, capsys):
     text = capsys.readouterr().out
     assert "net of costs" in text and "Robustness" in text and "Latest signals" in text
     book = load_workbook(out)
-    assert book.sheetnames == ["Notes", "Summary", "Robustness", "By year",
+    assert book.sheetnames == ["Notes", "Summary", "Robustness", "Roll gap", "By year",
                                "Latest signals", "Decisions", "Growth of 1"]
     assert book["Summary"]["A1"].value == "Strategy"
 

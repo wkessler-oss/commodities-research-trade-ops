@@ -11,11 +11,14 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, datetime
 
+import numpy as np
 import pandas as pd
 
 from . import db, fundamentals, queries
 from .config import Catalog, Instrument, Series
+from .curves import curve
 from .ingestion import weather
+from .trading import contracts
 
 JUMP_WINDOW, JUMP_LIMIT = 60, 8.0
 FLAT_RUN = 5
@@ -127,7 +130,12 @@ def check_series(values: pd.Series, s: Series, today: date) -> Iterator[Finding]
     last = values.index[-1]
     age = (pd.Timestamp(today) - last).days
     limit = PERIOD_DAYS[s.frequency] + s.release_lag_days + SLACK_DAYS[s.frequency]
-    if age > limit:
+    if s.ended is not None:
+        # A discontinued series is not stale, but new values mean the source resumed.
+        if last > pd.Timestamp(s.ended):
+            yield Finding("resumed", "warning", sid, _day(last),
+                          f"values after its end date {s.ended}: update `ended`")
+    elif age > limit:
         yield Finding("stale", "error", sid, _day(last), f"{age} days old, limit {limit}")
 
     if s.frequency == "weekly":
@@ -191,6 +199,48 @@ def check_degree_days(values: pd.Series, series: str, today: date) -> Iterator[F
         yield Finding("missing_period", "error", series, _day(ts), "no daily value")
 
 
+def check_front_contract(m: curve.Market) -> Iterator[Finding]:
+    """The continuous series must be the front contract's own settlement. A difference
+    means the source moved the series to another contract early (or late), so a return
+    across the switch is a roll, not a price move, and the desk's contract labels are
+    off for those sessions."""
+    long = curve._positions(m)
+    if long.empty:
+        return
+    by_day = long.set_index(["trade_date", "position"]).close
+    front = long[long.position == 1].set_index("trade_date").close
+    joined = pd.concat([front.rename("contract"), m.front.rename("series")], axis=1,
+                       join="inner", sort=True)
+    gap = (joined.contract - joined.series).abs()
+    for ts in gap.index[gap > m.inst.tick / 2]:
+        series = joined.series[ts]
+        other = [k for k in (2, 3) if abs(by_day.get((ts, k), np.nan) - series)
+                 <= m.inst.tick / 2]
+        where = f", which is contract M{other[0]}'s" if other else ""
+        yield Finding("front_contract", "warning", m.symbol, _day(ts),
+                      f"continuous close {series:g}{where}; the front contract "
+                      f"{contracts.contract_code(m.symbol, m.fronts[ts])} settled "
+                      f"{joined.contract[ts]:g}")
+
+
+def check_curve(m: curve.Market) -> Iterator[Finding]:
+    """Every month of the stored curve has a settlement on the latest session. The two
+    ends are left out: the front's last sessions are not requested, and a new month
+    joins the far end only when the request window moves."""
+    if m.contracts.empty:
+        yield Finding("no_data", "error", m.symbol, None, "no contract months stored")
+        return
+    first = m.fronts[m.last]
+    stored = (m.contracts.loc[m.last].dropna().index if m.last in m.contracts.index
+              else pd.DatetimeIndex([]))
+    expected = pd.date_range(first + pd.DateOffset(months=1),
+                             periods=m.inst.curve_months - 2, freq="MS")
+    for month in expected.difference(stored):
+        yield Finding("missing_contract", "error",
+                      contracts.contract_code(m.symbol, month), _day(m.last),
+                      "no settlement on the latest session")
+
+
 def degree_days(conn: sqlite3.Connection, series: str) -> pd.Series:
     frame = pd.read_sql("SELECT day, value FROM degree_days WHERE series = ? ORDER BY day",
                         conn, params=(series,), index_col="day", parse_dates=["day"])
@@ -216,6 +266,12 @@ def collect(conn: sqlite3.Connection, catalog: Catalog, today: date) -> list[Fin
         if i.spot_series:
             found += check_spot(bars[i.symbol], data[i.spot_series], i)
     found += check_calendar(bars)
+    for i in curve.curve_instruments(catalog):
+        if bars[i.symbol].empty:
+            continue
+        market = curve.load(conn, i)
+        found += check_front_contract(market)
+        found += check_curve(market)
     return found
 
 

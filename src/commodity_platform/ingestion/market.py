@@ -1,6 +1,8 @@
 """Daily and hourly bars from the Yahoo Finance chart endpoint.
 
-The endpoint is unofficial. Futures are front-month continuous and not roll-adjusted.
+The endpoint is unofficial. The futures instruments are front-month continuous and not
+roll-adjusted. Single contract months (the curve) are served only while they trade; their
+daily closes are the exchange's settlements, which change even on days without a trade.
 """
 
 from __future__ import annotations
@@ -90,3 +92,13 @@ def parse_hourly(payload: dict, inst: Instrument, now: datetime) -> list[dict]:
     if not rows:
         raise ValueError(f"{inst.symbol}: no hourly bars")
     return list(rows.values())
+
+
+def parse_contract(payload: dict, inst: Instrument, root: str, month: date, start: date,
+                   now: datetime) -> list[dict]:
+    """Completed daily sessions of one contract month, tagged with its future and month.
+
+    `inst` is the contract (curves.months.contract_instrument), `root` the future's symbol.
+    """
+    rows = parse_daily(payload, inst, start, now)
+    return [{**r, "root": root, "delivery": f"{month:%Y-%m}"} for r in rows]

@@ -77,6 +77,12 @@ OPTION_QUOTES = Dataset(
                "strike", "bid", "ask", "last", "volume", "open_interest"),
     guard_truncation=False,
 )
+# One futures contract month. The source serves a contract's whole history while it
+# trades, so the truncation guard applies.
+FUTURES = Dataset(
+    "futures_bars", "contract", "trade_date", ("open", "high", "low", "close", "volume"),
+    untracked=("root", "delivery"),
+)
 # NOAA revises recent days, so a changed value is a revision.
 DEGREE_DAYS = Dataset("degree_days", "series", "day", ("value",))
 RATE_DAILY = Dataset(

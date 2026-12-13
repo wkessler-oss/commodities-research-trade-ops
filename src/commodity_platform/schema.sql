@@ -165,6 +165,22 @@ CREATE TABLE IF NOT EXISTS degree_days (
     PRIMARY KEY (series, day)
 );
 
+-- Daily settlements of single futures contracts: the curve. A contract stays stored after
+-- it expires, when the source stops serving it.
+CREATE TABLE IF NOT EXISTS futures_bars (
+    contract TEXT NOT NULL,              -- root, month letter and year, e.g. CLF27
+    trade_date TEXT NOT NULL,
+    root TEXT NOT NULL REFERENCES instruments (symbol),
+    delivery TEXT NOT NULL,              -- contract month, YYYY-MM
+    open REAL, high REAL, low REAL,
+    close REAL NOT NULL,
+    volume REAL,
+    first_seen_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (contract, trade_date)
+);
+CREATE INDEX IF NOT EXISTS futures_bars_root ON futures_bars (root, trade_date);
+
 -- Append-only audit trail: what a stored number was before the source changed it.
 CREATE TABLE IF NOT EXISTS revisions (
     id INTEGER PRIMARY KEY,

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 
 import pandas as pd
 
 from .. import prices
 from ..config import Catalog
+from ..curves import curve
 from . import engine, signals
 from .signals import MARKETS, SIGNALS
 
@@ -35,16 +36,20 @@ class Backtest:
     start: pd.Timestamp           # first session every strategy could hold a position
     end: pd.Timestamp
     strategies: list[Strategy]
+    # By future: on the sessions skipped around each expiry, the return of a position
+    # rolled into contract 2 instead (curves.curve.rolled_returns); NaN where unknown.
+    rolled: dict[str, pd.Series] = field(default_factory=dict)
 
 
 def run(conn: sqlite3.Connection, catalog: Catalog, as_of: date | None = None) -> Backtest:
-    built = []
+    built, rolled = [], {}
     for market in MARKETS:
         inst = signals.instrument(catalog, market.symbol)
         bars = prices.bars_as_of(conn, inst.symbol, as_of)
         if bars.empty:
             raise ValueError(f"No {inst.symbol} prices stored: run `cplat refresh`")
         returns, close = prices.daily_returns(bars, inst), bars.close
+        rolled[inst.symbol] = curve.rolled_returns(curve.load(conn, inst, as_of))
         for name, frame in signals.decisions(conn, catalog, market, as_of).items():
             if frame.empty:
                 raise ValueError(f"{market.symbol} {name}: no signal yet; is enough "
@@ -67,7 +72,7 @@ def run(conn: sqlite3.Connection, catalog: Catalog, as_of: date | None = None) -
     for s, (*_, inst, _frame, returns, close) in zip(strategies, built, strict=True):
         s.long_only = engine.long_only(returns, close, inst, start)
     end = min(s.daily.index[-1] for s in strategies)
-    return Backtest(start, end, strategies)
+    return Backtest(start, end, strategies, rolled)
 
 
 def window(series: pd.Series, bt: Backtest) -> pd.Series:

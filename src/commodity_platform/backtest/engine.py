@@ -12,9 +12,11 @@ Returns: the front-month return excluding roll sessions (prices.daily_returns). 
 the simulated desk (trading/contracts.py), a position leaves each contract at the close
 three sessions before its last trading day: expiring contracts can squeeze (the February
 2022 gas contract rose 46% on its last day), and nobody holding a futures position for
-its price exposure keeps it into delivery. The only prices stored are the front month's,
-so a position earns nothing on those last sessions and on the roll session after them,
-as if the next contract had not moved.
+its price exposure keeps it into delivery. A position earns nothing on those last
+sessions and on the roll session after them, as if the next contract had not moved:
+contract 2's prices are stored for only part of the history (curves/curve.py). The
+report's Roll gap table measures what holding contract 2 there would have added, on
+the sessions where its price is known.
 
 Costs: each unit of turnover pays one tick of slippage on that day's price plus a fee of
 0.5 bp, at most 10 bp (one tick is a large share of the price only when crude traded

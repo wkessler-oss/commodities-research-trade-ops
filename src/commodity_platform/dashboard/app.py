@@ -18,8 +18,10 @@ import streamlit as st
 from commodity_platform import db, quality
 from commodity_platform.backtest import report as backtest_report
 from commodity_platform.config import db_path, load_catalog
+from commodity_platform.curves import report as curves_report
 from commodity_platform.dashboard import backtest_view as bv
 from commodity_platform.dashboard import charts, tables
+from commodity_platform.dashboard import curves_view as cvv
 from commodity_platform.dashboard import data as dd
 from commodity_platform.dashboard import desk as dk
 from commodity_platform.dashboard import research_view as rs
@@ -269,7 +271,8 @@ def markets(snap: dd.Snapshot, catalog) -> None:
                                      axis_fmt=",.0f"),
                         width="stretch")
         st.caption("EIA spot prices, which compare the same delivery timing. Front-month "
-                   "futures often refer to different months, so they are not used.")
+                   "futures often refer to different months, so they are not used; the "
+                   "futures curves below compare the same delivery month.")
     with right:
         st.subheader("Return correlation, last year")
         st.altair_chart(charts.correlation(snap.tables["Correlation 1y"]), width="stretch")
@@ -277,6 +280,78 @@ def markets(snap: dd.Snapshot, catalog) -> None:
 
     st.subheader("Summary")
     table(summary.drop(columns=["name"]), scale_by_row=True)
+    curves_section(snap)
+
+
+def curves_section(snap: dd.Snapshot) -> None:
+    st.subheader("Futures curves")
+    c = snap.curves
+    if c is None:
+        st.info(f"{snap.curves_error}. The curves need single contract months, which "
+                "`cplat refresh` stores.")
+        return
+    shape = cvv.structures(c)
+    places = curves_report.decimals(c)
+    symbols = list(c.markets)
+    for col, sym in zip(st.columns(len(symbols)), symbols, strict=True):
+        s = shape[sym]
+        fmt = f",.{places[sym]}f"
+        col.metric(
+            f"{SHORT.get(sym, sym)}, a year out", s["state"],
+            f"carry {s['carry_12m']:+.1%} a year", delta_color="off", delta_arrow="off",
+            help=f"Front {s['m1']:{fmt}}, the same month a year later (M13) "
+                 f"{s['m13']:{fmt}}, 12-month strip {s['strip_12m']:{fmt}}. Front end "
+                 f"(M2 vs front, {s['m2_vs_m1']:+.1%}): {s['front_state'].lower()}. Carry: "
+                 "what a long position rolled monthly earns in a year if the curve keeps "
+                 f"its shape. Settlements on {s['date']}.")
+    sym = st.segmented_control("Future", symbols, default=symbols[0],
+                               format_func=lambda s: SHORT.get(s, s), key="curve") or symbols[0]
+    m = c.markets[sym]
+    left, right = st.columns(2)
+    with left:
+        st.markdown(f"**{SHORT.get(sym, sym)} curve, {m.inst.unit}**")
+        lines = cvv.curve_lines(c, sym)
+        scale = charts.with_benchmark(list(lines.columns), "A year ago")
+        st.altair_chart(charts.forward_curve(lines, m.inst.unit, f",.{places[sym]}f", scale),
+                        width="stretch")
+        st.caption("Each contract month's settlement. A month and a year ago show the same "
+                   "delivery months, so the gap between the lines is how the price for that "
+                   "month has moved. A month not trading then, or not stored, has no point.")
+    with right:
+        st.markdown("**Front end: later months against the front**")
+        years = st.segmented_control("History", list(cvv.HISTORY), default="All",
+                                     key="curve_history") or "All"
+        front = cvv.front_end(c, sym, cvv.HISTORY[years])
+        st.altair_chart(charts.lines_with_gaps(front, "Premium over the front", "+.0%",
+                                               charts.named_scale(list(front.columns))),
+                        width="stretch")
+        st.caption("Above zero: contango, later months dearer. Below: backwardation. M13 "
+                   "is the same calendar month a year on, so gas's winter premium cancels. "
+                   f"Contract 2 from {cvv.sources(c, sym)}. No free source the "
+                   "platform may use covers it from April 2024 until the stored contracts "
+                   "reach it, so that stretch is blank.")
+    flagged = snap.findings[(snap.findings.check_name == "front_contract")
+                            & (snap.findings.entity == sym)]
+    if len(flagged):
+        st.warning(f"`cplat check` found {len(flagged)} session(s), latest "
+                   f"{flagged.period.max()}, where the source's continuous {SHORT.get(sym)} "
+                   "price was not the front contract's settlement: it had moved to another "
+                   "contract early. The curve uses each contract's own settlement; returns "
+                   "across that switch elsewhere on the platform include a roll.")
+    left, right = st.columns([2, 3])
+    with left:
+        st.markdown(f"**Calendar spreads, front minus later month, {m.inst.unit}**")
+        table(cvv.spreads(c, sym), labels=curves_report.LABELS)
+        winter = (" H–J: March minus April of the coming spring, two fixed contracts: "
+                  "how tight storage is expected at the end of winter." if sym == "NG" else "")
+        st.caption("Each on its own session's curve, so the contracts change at each roll. "
+                   f"Positive in backwardation.{winter}")
+    with right:
+        st.markdown("**Brent − WTI by delivery month**")
+        table(cvv.brent_wti(c))
+        st.caption("The same delivery month on both curves, unlike the front months above: "
+                   "the first six both hold and the last. Brent's contract for a month "
+                   "stops trading a month before WTI's. All months are in `cplat curves`.")
 
 
 def distillate_section(snap: dd.Snapshot) -> None:

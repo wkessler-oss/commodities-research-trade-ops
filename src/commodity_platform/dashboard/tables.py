@@ -89,7 +89,9 @@ PERCENTS = {"fill_rate", "clean_first_time", "trades_with_break", "first_recon_b
             # backtests
             "ann_return", "ann_vol", "hit_rate", "time_long", "time_short", "cost_drag",
             # storage forecast
-            "vs_five_year"}
+            "vs_five_year",
+            # futures curves
+            "pct_of_front", "m2_vs_m1", "m13_vs_m1", "carry_12m"}
 # Shares of market volume are often well under 1%, so they keep two decimals.
 SMALL_PERCENTS = {"participation", "pct_adv", "median_pct_adv", "max_pct_adv",
                   "median_participation", "max_participation"}

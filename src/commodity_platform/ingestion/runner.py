@@ -6,11 +6,13 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import requests
 
 from .. import db
 from ..config import Catalog, Instrument
+from ..curves import months
 from . import eia, market, options, sec, weather
 from .http import make_session
 
@@ -26,6 +28,7 @@ class Result:
 
 
 Job = tuple[db.Dataset, str, Callable[[], list[dict]]]
+EXCHANGE = ZoneInfo("America/New_York")
 
 
 def jobs(catalog: Catalog, session: requests.Session, now: datetime) -> Iterator[Job]:
@@ -41,6 +44,14 @@ def jobs(catalog: Catalog, session: requests.Session, now: datetime) -> Iterator
         yield db.HOURLY, i.symbol, lambda i=i: market.parse_hourly(
             market.fetch_hourly(session, i), i, now
         )
+    for i in catalog.instruments:
+        if not i.contract_symbol:
+            continue
+        for month in months.listed(i, now.astimezone(EXCHANGE).date(), i.curve_months):
+            c = months.contract_instrument(i, month)
+            yield db.FUTURES, c.symbol, lambda c=c, r=i.symbol, m=month: (
+                market.parse_contract(market.fetch_daily(session, c, start, now), c, r, m,
+                                      start, now))
     for kind, series in weather.SERIES.items():
         yield db.DEGREE_DAYS, series, lambda k=kind: weather.load(
             session, k, start, now.date())

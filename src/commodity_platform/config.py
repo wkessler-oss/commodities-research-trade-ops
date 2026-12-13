@@ -33,6 +33,9 @@ class Instrument:
     spot_series: str | None = None
     spot_tolerance: float | None = None
     expiry_rule: str | None = None
+    contract_symbol: str | None = None     # e.g. "CL{code}.NYM"; {code} is like F27
+    curve_months: int = 0                   # contract months of the curve to store
+    nearby_series: tuple[str, ...] = ()     # EIA series of contracts 2, 3, ...
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,7 @@ class Series:
     unit_text: str
     release_lag_days: int
     workbook: str | None = None
+    ended: date | None = None     # the source stopped publishing after this date
 
 
 @dataclass(frozen=True)
@@ -87,7 +91,10 @@ def load_catalog(path: Path = CATALOG_PATH) -> Catalog:
     raw = tomllib.loads(path.read_text())
     catalog = Catalog(
         history_start=date.fromisoformat(raw["history_start"]),
-        instruments=tuple(Instrument(**r) for r in raw["instruments"]),
+        instruments=tuple(
+            Instrument(**{**r, "nearby_series": tuple(r.get("nearby_series", ()))})
+            for r in raw["instruments"]
+        ),
         series=tuple(Series(**r) for r in raw["series"]),
         companies=tuple(
             Company(**{**r, "impairments": tuple(r.get("impairments", ()))})
@@ -112,6 +119,18 @@ def load_catalog(path: Path = CATALOG_PATH) -> Catalog:
             raise ValueError(f"{inst.symbol}: futures, and only futures, need an expiry_rule")
         if inst.expiry_rule and inst.expiry_rule not in EXPIRY_RULES:
             raise ValueError(f"{inst.symbol}: unknown expiry_rule {inst.expiry_rule}")
+        if inst.contract_symbol is not None:
+            if not inst.expiry_rule or "{code}" not in inst.contract_symbol:
+                raise ValueError(f"{inst.symbol}: contract_symbol needs an expiry_rule and "
+                                 "a {code} placeholder")
+            if inst.curve_months < 3:
+                raise ValueError(f"{inst.symbol}: curve_months must be at least 3")
+        elif inst.curve_months or inst.nearby_series:
+            raise ValueError(f"{inst.symbol}: curve_months and nearby_series need a "
+                             "contract_symbol")
+        for sid in inst.nearby_series:
+            if sid not in known:
+                raise ValueError(f"{inst.symbol}: unknown nearby_series {sid}")
     symbols = {i.symbol for i in catalog.instruments}
     for c in catalog.companies:
         if c.benchmark not in symbols:
@@ -129,4 +148,6 @@ def load_catalog(path: Path = CATALOG_PATH) -> Catalog:
             raise ValueError(f"{s.series_id}: unknown frequency {s.frequency}")
         if s.workbook and s.frequency != "weekly":
             raise ValueError(f"{s.series_id}: workbooks hold weekly series only")
+        if s.ended is not None and not isinstance(s.ended, date):
+            raise ValueError(f"{s.series_id}: ended must be a date, like 2024-04-05")
     return catalog

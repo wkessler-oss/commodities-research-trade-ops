@@ -15,6 +15,7 @@ from commodity_platform.backtest import run as backtest_run
 from commodity_platform.config import load_catalog
 from commodity_platform.dashboard import backtest_view as bv
 from commodity_platform.dashboard import charts, tables
+from commodity_platform.dashboard import curves_view as cvv
 from commodity_platform.dashboard import data as dd
 from commodity_platform.dashboard import desk as dk
 from commodity_platform.dashboard import research_view as rs
@@ -587,9 +588,30 @@ def test_every_chart_compiles():
                                            "net_value": [-1e5], "gross_value": [1e5],
                                            "net_use": [0.1]}),
                              charts.symbol_scale(["CL"], ["CL"])),
+        charts.forward_curve(pd.DataFrame({"Latest": [3.9, 3.4], "A year ago": [4.8, np.nan]},
+                                          pd.to_datetime(["2027-01-01", "2027-02-01"])),
+                             "USD/MMBtu", ",.3f",
+                             charts.with_benchmark(["Latest", "A year ago"], "A year ago")),
     ):
         spec = chart.to_dict()
         assert spec.get("layer") or spec.get("mark")
+
+
+def test_lines_with_gaps_break_at_missing_stretches():
+    days = pd.to_datetime(["2024-03-29", "2024-04-05", "2026-10-02", "2026-10-09"])
+    # Each series' gaps are its own: one ending in 2024 and the next starting in 2026
+    # are each one piece.
+    wide = pd.DataFrame({"M13 vs front": [0.1, 0.12, np.nan, np.nan],
+                         "M2 vs front": [np.nan, np.nan, -0.01, -0.02],
+                         "M3 vs front": [0.1, np.nan, 0.2, 0.3]}, days)
+    chart = charts.lines_with_gaps(wide, "Premium", "+.0%",
+                                   charts.named_scale(list(wide.columns)))
+    spec = chart.to_dict()
+    line = next(layer for layer in spec["layer"] if layer.get("encoding", {}).get("detail"))
+    rows = spec["datasets"][line["data"]["name"]]
+    pieces = {(r["series"], r["piece"]) for r in rows}
+    assert pieces == {("M13 vs front", 0), ("M2 vs front", 0), ("M3 vs front", 0),
+                      ("M3 vs front", 1)}
 
 
 # --- the page -------------------------------------------------------------------------
@@ -614,6 +636,9 @@ def test_page_renders_every_tab(monkeypatch, store):
     assert "US distillate stocks" in labels                  # a Fundamentals headline
     assert "Weekly distillate balance, kbbl/d" in [s.value for s in at.subheader]
     assert "Gas storage forecast" in [s.value for s in at.subheader]
+    assert "Futures curves" in [s.value for s in at.subheader]
+    assert {"WTI, a year out", "Henry Hub gas, a year out"} <= set(labels)
+    assert "Contango" in [m.value for m in at.metric]           # seeded curves rise
     assert "Typical miss" in labels
     assert any(label.startswith("Next report, week to") for label in labels)
     assert any("ULSD − WTI" in m.value for m in at.markdown)
@@ -632,6 +657,8 @@ def test_page_as_of_an_earlier_date(monkeypatch, store):
     assert at.metric[0].help.endswith(
         "blank on a roll session, where no like-for-like return exists.")
     assert "Close on 2024-06-28" in at.metric[0].help
+    # No contract months were stored then: the curves section says what is missing.
+    assert any("contract months" in i.value for i in at.info)
 
 
 def test_page_before_any_data_offers_a_download(monkeypatch, tmp_path):
@@ -899,3 +926,33 @@ def test_forecast_views(store):
     assert acc.loc["Model", "all_weeks"] == pytest.approx(fc.history.error.abs().mean())
     recent = dd.forecast_recent(fc)
     assert recent.week.iloc[0] == fc.history.index[-1].date() and len(recent) == 8
+
+
+def test_curves_views(store):
+    conn = dd.connect_read_only(store)
+    try:
+        snap = dd.load(conn, load_catalog(), None)
+    finally:
+        conn.close()
+    c = snap.curves
+    assert snap.curves_error is None and list(c.markets) == ["CL", "BZ", "NG", "HO"]
+    lines = cvv.curve_lines(c, "NG")
+    assert list(lines.columns) == ["Latest", "A month ago", "A year ago"] and len(lines) == 13
+    assert lines["A year ago"].isna().all()          # seeded contracts start in June 2026
+    everything, last_year = cvv.front_end(c, "CL"), cvv.front_end(c, "CL", 1)
+    assert list(everything.columns) == ["M2 vs front", "M13 vs front"]
+    assert everything.index[0].year == 2018
+    # The last year holds only the stored contracts: EIA's series end in 2024.
+    assert last_year.index[0] >= pd.Timestamp("2026-06-01")
+    three = cvv.front_end(c, "CL", 3)
+    assert pd.Timestamp("2023-11-30") < three.index[0] < pd.Timestamp("2024-01-15")
+    assert everything.notna().any(axis=1).all()      # empty weeks are left out
+    spreads = cvv.spreads(c, "HO")
+    assert list(spreads.spread) == ["M1-M2", "M1-M3", "M1-M7", "M1-M13"]
+    assert all(re.fullmatch(r"-?\d\.\d{4}", v) for v in spreads.today)  # diesel: 4 places
+    winter = cvv.spreads(c, "NG").spread.iloc[-1]
+    assert re.fullmatch(r"H\d\d-J\d\d", winter)
+    table = cvv.brent_wti(c)
+    assert list(table["USD/bbl"]) == ["Brent", "WTI", "Brent − WTI"]
+    assert table.shape[1] == 1 + cvv.BRENT_WTI_MONTHS + 1
+    assert cvv.sources(c, "CL").startswith("EIA Jan 2018 to Apr 2024; stored contracts")

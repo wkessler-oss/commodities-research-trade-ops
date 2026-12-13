@@ -7,6 +7,7 @@ import pytest
 
 from commodity_platform import db
 from commodity_platform.config import load_catalog
+from commodity_platform.curves import months
 
 
 @pytest.fixture
@@ -55,9 +56,36 @@ def _stream(seed_value, name):
     return np.random.default_rng([seed_value, zlib.crc32(name.encode())])
 
 
+CURVE_STEP = 0.005          # seeded curves: each month 0.5% above the one before
+CONTRACTS_FROM = "2026-06-01"
+
+
+def put_contracts(conn, inst, close: pd.Series, start=CONTRACTS_FROM, step=CURVE_STEP,
+                  overrides: dict | None = None):
+    """Single contract months for a future: on each session from `start`, the front
+    contract settles at the continuous close and each later month `step` above the one
+    before. `overrides`: {(contract, day): close} to plant a different settlement."""
+    fronts = months.fronts(inst, close.index)
+    rows: dict[str, list[dict]] = {}
+    for day in close.index[close.index >= pd.Timestamp(start)]:
+        for k in range(inst.curve_months):
+            month = fronts[day] + pd.DateOffset(months=k)
+            c = months.contract_instrument(inst, month).symbol
+            price = round(float(close[day]) * (1 + step * k), 4)
+            price = (overrides or {}).get((c, day.date().isoformat()), price)
+            rows.setdefault(c, []).append({
+                "trade_date": day.date().isoformat(), "open": price, "high": price,
+                "low": price, "close": price, "volume": 100.0, "root": inst.symbol,
+                "delivery": f"{month:%Y-%m}"})
+    for c, r in rows.items():
+        db.upsert(conn, db.FUTURES, c, r, NOW)
+
+
 def seed(conn, catalog, seed_value=0):
     """Synthetic history for every catalog entry: enough for every analytic to run."""
     for s in catalog.series:
+        if s.category == "futures":
+            continue                 # set from the front month below
         rng = _stream(seed_value, s.series_id)
         if s.frequency == "weekly":
             idx = pd.date_range("2018-01-05", "2026-11-27", freq="7D")
@@ -71,8 +99,17 @@ def seed(conn, catalog, seed_value=0):
     sessions = pd.bdate_range("2018-01-02", "2026-11-30")
     for i in catalog.instruments:
         rng = _stream(seed_value, i.symbol)
-        close = 50 * np.exp(rng.normal(0, 0.01, len(sessions)).cumsum())
-        put_bars(conn, i.symbol, pd.Series(close.round(4), sessions))
+        close = pd.Series((50 * np.exp(rng.normal(0, 0.01, len(sessions)).cumsum())).round(4),
+                          sessions)
+        put_bars(conn, i.symbol, close)
+        # EIA's contracts 2, 3, ... to its end date, on the same curve as the contracts.
+        series = {s.series_id: s for s in catalog.series}
+        for k, sid in enumerate(i.nearby_series, start=2):
+            ended = pd.Timestamp(series[sid].ended)
+            put_series(conn, sid, (close[close.index <= ended] * (1 + CURVE_STEP * (k - 1))
+                                   ).round(4))
+        if i.contract_symbol:
+            put_contracts(conn, i, close)
     return conn
 
 
