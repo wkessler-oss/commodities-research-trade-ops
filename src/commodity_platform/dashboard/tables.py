@@ -77,6 +77,7 @@ TRADE_PRICES = {"price", "avg_price", "arrival_price", "limit_price", "interval_
                 "day_vwap", "interval_low", "interval_high", "mark"}
 PERCENTS = {"fill_rate", "clean_first_time", "trades_with_break", "first_recon_break_rate",
             "share", "beat_vwap", "utilization", "var_use", "share_of_gross", "net_use",
+            "move_99",
             # company models
             "fcf_yield", "implied_vs_today", "realization", "production_tax_rate",
             "tax_rate", "minority_share", "sales_error", "ebitda_error",

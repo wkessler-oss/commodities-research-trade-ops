@@ -24,6 +24,7 @@ from commodity_platform.dashboard import charts, tables
 from commodity_platform.dashboard import curves_view as cvv
 from commodity_platform.dashboard import data as dd
 from commodity_platform.dashboard import desk as dk
+from commodity_platform.dashboard import margin_view as mv
 from commodity_platform.dashboard import research_view as rs
 from commodity_platform.dashboard import risk_view as rv
 from commodity_platform.dashboard import tca_view as tv
@@ -34,6 +35,8 @@ from commodity_platform.execution import tca
 from commodity_platform.forecast import report as forecast_report
 from commodity_platform.forecast import storage as fs
 from commodity_platform.ingestion.runner import refresh
+from commodity_platform.margin import rates as margin_rates
+from commodity_platform.margin import report as margin_report
 from commodity_platform.recon import report as recon_report
 from commodity_platform.risk import report as risk_report
 from commodity_platform.risk import var as risk_var
@@ -146,6 +149,21 @@ def risk_workbook(path: str, modified: float) -> bytes:
                        datetime.now(UTC))
 
 
+@st.cache_data(show_spinner="Reading the margin run...", max_entries=4)
+def margin_snapshot(path: str, modified: float) -> mv.Margin | None:
+    conn = dd.connect_read_only(Path(path))
+    try:
+        return mv.load(conn)
+    finally:
+        conn.close()
+
+
+@st.cache_data(show_spinner=False, max_entries=2)
+def margin_workbook(path: str, modified: float) -> bytes:
+    return mv.workbook(margin_snapshot(path, modified), desk_snapshot(path, modified).run,
+                       datetime.now(UTC))
+
+
 def card(row: pd.Series, labels: dict[str, str] | None = None) -> None:
     items = tables.card(row, labels)
     # Tall enough for every row: 35px a row plus the header.
@@ -175,6 +193,13 @@ def bps(value: float) -> str:
 
 def usd_m(value: float) -> str:
     return f"${value / 1e6:,.1f}m".replace("$-", "−$")
+
+
+def usd_short(value: float) -> str:
+    """Millions from $1m, thousands below."""
+    if abs(value) >= 1e6:
+        return usd_m(value)
+    return f"${value / 1e3:,.1f}k".replace("$-", "−$")
 
 
 def first_run(path: Path) -> None:
@@ -1144,6 +1169,89 @@ def risk(r: rv.Risk | None, desk: dk.Desk | None, path: Path, catalog) -> None:
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
+def margin_section(m: mv.Margin | None, path: Path) -> None:
+    st.header("Margin at the clearing broker")
+    if m is None:
+        st.info("No margin run yet. Run `uv run cplat margin`.")
+        return
+    h = mv.headline(m)
+    st.caption(f"Statement dates {m.run.first_date} to {m.run.last_date}, clearing broker "
+               f"{m.run.clearer}. The statements are simulated, with errors injected on "
+               "purpose; settlement prices are real. Initial margin rates are this "
+               "project's estimates, not the exchange's.")
+    cols = st.columns(5)
+    cols[0].metric("Initial margin", usd_short(h["initial_margin"]),
+                   help=f"Desk total at the close of {h['date']}: open contracts times the "
+                        f"rate per contract. Peak {usd_m(h['peak'])}.")
+    cols[1].metric("Variation margin", usd_short(h["variation_margin"]),
+                   help="The day's mark-to-market on the desk's futures, settled in cash. "
+                        "Positive is paid to the desk.")
+    cols[2].metric("Desk's call", usd_short(h["call"]),
+                   f"clearing broker {usd_short(h['fcm_call'])}", delta_color="off",
+                   delta_arrow="off",
+                   help="Change in initial margin less variation margin, paid the next "
+                        "morning. Positive: the desk pays. The clearing broker's call is "
+                        "worked out from its own statement. Totals across the accounts.")
+    cols[3].metric("Disputed calls", h["disputed"],
+                   help=f"Account-days, of {h['account_days']:,}, on which the two calls "
+                        f"differ by more than ${margin_report.DISPUTE:.2f}.")
+    cols[4].metric("Open margin breaks", h["open_breaks"],
+                   help=f"{h['breaks']} raised in all. The reconciliation found "
+                        f"{h['found']} of the {h['expected']} breaks the injected errors "
+                        "must cause, on the right days.")
+
+    left, right = st.columns(2)
+    with left:
+        st.subheader("Initial margin by account")
+        st.altair_chart(charts.lines(mv.initial_margin_lines(m), "USD", "$,.0f",
+                                     charts.named_scale(mv.accounts(m)), zero=True,
+                                     axis_fmt="$,.2s"), width="stretch")
+        st.caption("Collateral held by the clearing broker while positions are open. It "
+                   "follows the open contracts, which fall to nothing when a contract "
+                   "expires, and steps when the monthly review changes the rate per "
+                   "contract.")
+    with right:
+        st.subheader(f"Last statement, {h['date']}")
+        # Renamed so the shared tables show it in dollars, not to a price's decimals.
+        summary = m.sheets["Summary"][["account_id", "initial_margin", "call", "fcm_call",
+                                       "difference"]].rename(columns={"difference": "gap"})
+        table(summary, labels={**margin_report.LABELS, "initial_margin": "Initial margin",
+                               "call": "Desk's call", "fcm_call": "Broker's call",
+                               "gap": "Difference"},
+              stale=(summary.gap.abs() > margin_report.DISPUTE).to_numpy())
+        st.caption("In USD. Difference: the clearing broker's call less the desk's. Shaded "
+                   "where they disagree. A wrong line "
+                   "is often made up in the next day's call, as the change in initial "
+                   "margin is measured from the previous statement.")
+
+    st.subheader("Margin breaks")
+    table(m.sheets["Breaks by category"].drop(columns=["source", "kind"]),
+          labels=margin_report.LABELS)
+    open_ = m.sheets["Open breaks"]
+    if len(open_):
+        table(open_[["break_id", "category", "alloc_id", "desk_value", "cpty_value",
+                     "difference", "opened_on", "age_days"]],
+              labels=margin_report.LABELS)
+    st.caption("A statement line is identified by its date, account and contract. Position "
+               "and settlement price must match exactly, cash to the cent. Each statement "
+               "date is reconciled with the statements received by 06:00 UTC the next day.")
+    disputed = m.sheets["Disputed calls"]
+    with st.expander(f"Disputed calls ({len(disputed)})"):
+        table(disputed[["date", "account_id", "call", "fcm_call", "difference"]], height=320,
+              labels=margin_report.LABELS)
+    with st.expander("Initial margin rates"):
+        table(m.sheets["Margin rates"], labels=margin_report.LABELS)
+        st.caption(f"Per contract: the {margin_rates.LEVEL:.0%} largest absolute "
+                   f"two-session move over the last {margin_rates.WINDOW} sessions, at the "
+                   f"price before the review, rounded up to ${margin_rates.ROUND_TO:,.0f}. "
+                   "Reviewed on the first session of each month. Real exchange rates also "
+                   "credit offsetting positions, which this leaves out.")
+    st.download_button(
+        "Download the margin workbook", margin_workbook(str(path), path.stat().st_mtime),
+        file_name=f"margin_{m.run.last_date}.xlsx", icon=":material/download:",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
 def breaks(desk: dk.Desk | None, path: Path) -> None:
     st.warning(SIMULATED + " Errors were injected into the counterparty files on purpose.",
                icon=":material/science:")
@@ -1328,6 +1436,8 @@ def main() -> None:
         execution(execution_snapshot(str(path), modified), path, catalog)
     with tab_risk:
         risk(risk_snapshot(str(path), modified), desk, path, catalog)
+        if desk is not None:
+            margin_section(margin_snapshot(str(path), modified), path)
     with tab_breaks:
         breaks(desk, path)
     with tab_quality:

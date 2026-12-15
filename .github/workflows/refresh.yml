@@ -3,7 +3,7 @@ name: Data refresh
 # Downloads all data, runs the quality controls, builds the research workbook, the
 # company models, the options view, the signal backtests, the gas storage forecast and
 # the futures curves, then rebuilds the simulated desk on the new prices, reconciles it, measures its
-# execution and runs its risk checks.
+# execution, runs its risk checks and reconciles its margin with the clearing broker.
 # The job fails if a download fails or a control finds an error; GitHub's default
 # notifications email the failure. The database is carried between runs in the Actions cache, so
 # revisions are tracked from one run to the next.
@@ -25,6 +25,7 @@ on:
       - "src/commodity_platform/recon/**"
       - "src/commodity_platform/execution/**"
       - "src/commodity_platform/risk/**"
+      - "src/commodity_platform/margin/**"
       - "src/commodity_platform/equity/**"
       - "src/commodity_platform/backtest/**"
       - "src/commodity_platform/forecast/**"
@@ -121,7 +122,7 @@ jobs:
         run: uv run cplat curves --out curves.xlsx 2>&1 | tee curves.log
 
       # Simulated trades, priced from the data just downloaded.
-      - name: Simulated desk, reconciliation, execution quality and risk
+      - name: Simulated desk, reconciliation, execution quality, risk and margin
         id: recon
         if: ${{ !cancelled() && steps.refresh.outcome != 'skipped' }}
         run: |
@@ -129,6 +130,7 @@ jobs:
           uv run cplat reconcile --out recon.xlsx 2>&1 | tee -a recon.log
           uv run cplat execution --out execution.xlsx 2>&1 | tee -a recon.log
           uv run cplat risk --out risk.xlsx 2>&1 | tee -a recon.log
+          uv run cplat margin --out margin.xlsx 2>&1 | tee -a recon.log
 
       - name: Summary
         if: ${{ !cancelled() && steps.refresh.outcome != 'skipped' }}
@@ -161,7 +163,7 @@ jobs:
             echo '```'
             cat backtest.log 2>/dev/null || echo "(not run)"
             echo '```'
-            echo '### Simulated desk: reconciliation, execution quality and risk'
+            echo '### Simulated desk: reconciliation, execution quality, risk and margin'
             echo '```'
             cat recon.log 2>/dev/null || echo "(not run)"
             echo '```'
@@ -183,6 +185,7 @@ jobs:
             recon.xlsx
             execution.xlsx
             risk.xlsx
+            margin.xlsx
             model.xlsx
             options.xlsx
             backtest.xlsx

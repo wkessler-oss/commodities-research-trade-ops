@@ -24,6 +24,8 @@ from .execution import report as exec_report
 from .forecast import report as forecast_report
 from .forecast import storage as forecast_storage
 from .ingestion.runner import refresh
+from .margin import report as margin_report
+from .margin import run as margin_run
 from .recon import check as recon_check
 from .recon import report as recon_report
 from .recon import run as recon_run
@@ -247,6 +249,43 @@ def cmd_risk(conn, catalog, args) -> int:
     return 0
 
 
+def cmd_margin(conn, catalog, args) -> int:
+    """Margin on the simulated desk's futures, reconciled with the clearing broker."""
+    info = blotter.run_info(conn)
+    if info is None:
+        print("No simulated trades yet. Run `cplat simulate`.")
+        return 1
+    try:
+        result = margin_run.run(conn, catalog)
+    except ValueError as exc:
+        print(exc)
+        return 1
+    stored = margin_run.stored(conn)
+    sheets = margin_report.tables(stored, result.score)
+    run = stored["run"].iloc[0]
+    print(SIMULATED)
+    print(f"Margin at {run.clearer}, statement dates {run.first_date} to {run.last_date} "
+          f"({run.days} dates). Initial margin rates are estimates, not the exchange's.")
+    print(f"\nBy account, last statement\n{margin_report.for_terminal(sheets['Summary'])}")
+    rates = sheets["Margin rates"]
+    latest = rates.sort_values("effective_from").groupby("symbol").tail(1)
+    print("\nInitial margin per contract in force\n" + margin_report.for_terminal(
+        latest[["symbol", "effective_from", "price", "move_99", "initial_margin"]]))
+    print(f"\nBreaks by category\n{margin_report.for_terminal(sheets['Breaks by category'])}")
+    columns = ["date", "account_id", "call", "fcm_call", "difference"]
+    shown = sheets["Disputed calls"][columns].head(10)
+    print(f"\nLatest disputed calls ({len(sheets['Disputed calls'])} in all)\n"
+          f"{margin_report.for_terminal(shown) if len(shown) else '(none)'}")
+    totals = result.score[["expected", "found", "missed", "unexplained"]].sum()
+    print(f"\nReconciliation check (simulation only): {totals.found} of {totals.expected} "
+          f"expected breaks found exactly, {totals.missed} missed, {totals.unexplained} "
+          "without cause")
+    path = args.out or ROOT / "data" / f"margin_{run.last_date}.xlsx"
+    margin_report.to_excel(sheets, margin_report.notes(stored, info, db.utcnow()), path)
+    print(f"wrote {path}")
+    return 0
+
+
 def cmd_model(conn, catalog, args) -> int:
     """Driver-based models of the listed producers, from their SEC filings."""
     if not catalog.companies:
@@ -396,6 +435,7 @@ COMMANDS = {
     "fundamentals": cmd_fundamentals, "prices": cmd_prices, "export": cmd_export,
     "dashboard": cmd_dashboard, "simulate": cmd_simulate, "blotter": cmd_blotter,
     "reconcile": cmd_reconcile, "execution": cmd_execution, "risk": cmd_risk,
+    "margin": cmd_margin,
     "model": cmd_model, "options": cmd_options, "backtest": cmd_backtest,
     "forecast": cmd_forecast, "curves": cmd_curves,
 }
@@ -407,8 +447,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--as-of", type=date.fromisoformat, metavar="YYYY-MM-DD",
                         help="use only data published by this date (analytics commands)")
     parser.add_argument("--out", type=Path,
-                        help="export, reconcile, execution, risk, model, options, backtest, "
-                        "forecast, curves: workbook path")
+                        help="export, reconcile, execution, risk, margin, model, options, "
+                        "backtest, forecast, curves: workbook path")
     parser.add_argument("--port", type=int, help="dashboard: port to serve on")
     parser.add_argument("--seed", type=int, help="simulate: random seed (default 7)")
     args = parser.parse_args(argv)

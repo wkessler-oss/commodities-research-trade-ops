@@ -18,10 +18,12 @@ from commodity_platform.dashboard import charts, tables
 from commodity_platform.dashboard import curves_view as cvv
 from commodity_platform.dashboard import data as dd
 from commodity_platform.dashboard import desk as dk
+from commodity_platform.dashboard import margin_view as mv
 from commodity_platform.dashboard import research_view as rs
 from commodity_platform.dashboard import risk_view as rv
 from commodity_platform.dashboard import tca_view as tv
 from commodity_platform.execution import report as exec_report
+from commodity_platform.margin import run as margin_run
 from commodity_platform.recon import run as recon_run
 from commodity_platform.risk import limits as lim
 from commodity_platform.risk import report as risk_report
@@ -64,6 +66,7 @@ def build_desk(path, reconcile: bool, risk: bool | None = None):
         recon_run.reconcile_all(conn)
     if reconcile if risk is None else risk:
         risk_run.run(conn, catalog)
+        margin_run.run(conn, catalog)
     conn.close()
     return path
 
@@ -724,11 +727,37 @@ def test_execution_and_risk_tabs(monkeypatch, desk_store, tca, risk):
                for c in at.caption)
 
 
+def test_margin_section(monkeypatch, desk_store):
+    conn = dd.connect_read_only(desk_store)
+    try:
+        m = mv.load(conn)
+    finally:
+        conn.close()
+    h = mv.headline(m)
+    calls = m.stored["calls"]
+    last = calls[calls.date == calls.date.max()]
+    assert h["initial_margin"] == pytest.approx(last.initial_margin.sum())
+    assert h["call"] == pytest.approx(last.call.sum())
+    assert h["found"] == h["expected"]
+    assert h["open_breaks"] == (m.stored["breaks"].status == "OPEN").sum() < h["breaks"]
+    wide = mv.initial_margin_lines(m)
+    assert list(wide.columns) == mv.accounts(m)
+    assert wide.iloc[-1].sum() == pytest.approx(h["initial_margin"])
+    at = run_app(monkeypatch, desk_store)
+    assert not at.exception
+    metrics = {x.label: x for x in at.metric}
+    assert metrics["Open margin breaks"].value == str(h["open_breaks"])
+    assert metrics["Disputed calls"].value == str(h["disputed"])
+    assert "Margin at the clearing broker" in [x.value for x in at.header]
+    assert any("estimates, not the exchange's" in c.value for c in at.caption)
+
+
 def test_risk_tab_before_a_risk_run(monkeypatch, tmp_path):
     at = run_app(monkeypatch, build_desk(tmp_path / "platform.db", reconcile=True,
                                          risk=False))
     assert not at.exception
     assert any("No risk run yet" in i.value for i in at.info)
+    assert any("No margin run yet" in i.value for i in at.info)
     assert "Outliers" in {m.label for m in at.metric}      # execution needs no stored run
 
 

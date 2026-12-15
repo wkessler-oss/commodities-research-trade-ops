@@ -77,7 +77,7 @@ def _later(rng: np.random.Generator, at: pd.Timestamp, days: int | None = None) 
 
 def _versions(source: str, counterparty: str, ext_ref: str, base: dict,
               received: pd.Timestamp, changes: list[tuple[pd.Timestamp, dict]],
-              clock: pd.Timestamp) -> list[tuple]:
+              clock: pd.Timestamp, fields: list[str] = RECORD_FIELDS) -> list[tuple]:
     """Rows for one record: a first version, then one per change, up to the clock.
     Changes due before the record arrives are already in its first version."""
     if received > clock:
@@ -97,7 +97,7 @@ def _versions(source: str, counterparty: str, ext_ref: str, base: dict,
     for v, (at, s) in enumerate(zip(stamps, states, strict=True)):
         superseded = _stamp(stamps[v + 1]) if v + 1 < len(stamps) else None
         rows.append((source, counterparty, ext_ref, v + 1, _stamp(at), superseded,
-                     *[s[f] for f in RECORD_FIELDS]))
+                     *[s[f] for f in fields]))
     return rows
 
 

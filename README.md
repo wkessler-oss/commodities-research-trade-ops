@@ -29,6 +29,7 @@ labeled as simulated in the database, the command output and this README.
 | Dashboard Backtests tab | Done |
 | Gas storage forecast from the weather (NOAA degree days) | Done |
 | Futures curves: single contract months, structure, spreads, the backtests' roll gap | Done |
+| Margin: variation and initial margin, calls, clearing broker statement reconciliation (simulated) | Done |
 
 ## Quick start
 
@@ -48,6 +49,7 @@ uv run cplat blotter        # lifecycle status, orders and latest simulated trad
 uv run cplat reconcile      # reconcile them to broker and custodian files; Excel report
 uv run cplat execution      # execution quality against real market data; Excel report
 uv run cplat risk           # positions, P&L, VaR and every limit alert; Excel report
+uv run cplat margin         # margin calls, reconciled to the clearing broker; Excel report
 uv run cplat model          # company models from SEC filings; Excel report
 uv run cplat options        # implied vol, skew and the earnings move; Excel report
 uv run cplat backtest       # signal backtests on the futures, net of costs; Excel report
@@ -372,6 +374,11 @@ store as the command line, through a read-only connection.
   breaches and rejections shaded, and the orders rejected at entry. Positions per account
   at any close, the limits, and the same workbook as `cplat risk` to download. Limits are
   read from the risk run, so the tab judges a run by the limits it was checked against.
+  Below it, margin at the clearing broker: initial margin, the day's variation margin,
+  the desk's call against the clearing broker's, disputed calls and open margin breaks.
+  Initial margin by account over time, the last statement per account with disputes
+  shaded, breaks by category and the open ones, every disputed call, the margin rates,
+  and the same workbook as `cplat margin` to download.
 - **Breaks (simulated).** Open breaks, those open over five days, the first-recon clean
   rate against each source, and open exceptions. Open items by day and breaks raised by
   category. Open items oldest first, shaded once stale. Picking any break shows its
@@ -394,6 +401,8 @@ has none.
 
 ![Risk tab](docs/dashboard-risk.png)
 
+![Margin on the Risk tab](docs/dashboard-margin.png)
+
 ![Breaks tab](docs/dashboard-breaks.png)
 
 ![Fundamentals tab](docs/dashboard-fundamentals.png)
@@ -412,7 +421,8 @@ has none.
   its filters and picking an order or a break renders its detail; before
   reconciliation, the Breaks tab says what to run. The Execution and Risk tabs follow
   their controls, including an order that never filled, and before a risk run the Risk
-  tab says what to run.
+  tab says what to run. The margin section's tiles and chart agree with the stored
+  margin run, and before one it says what to run.
 - The desk views agree with their sources: weekly traded value sums to the blotter's
   notional, open items by day end at the stored open count, category counts add up to
   the breaks raised, and a corrected price break shows the wrong record and then its
@@ -653,6 +663,89 @@ reject the model.
   tests for eight that first got through.
 - A change to a simulated table's definition rebuilds the simulated tables on the next
   run, as happened here when orders gained the REJECTED state; real data is untouched.
+
+## Margin and the clearing broker (simulated)
+
+`margin/`, run by `cplat margin`, which prints the results and writes
+`data/margin_<date>.xlsx`.
+
+All of the desk's futures clear through one clearing broker, which settles each account
+in cash after every session. The desk works out what it expects to pay or receive, the
+clearing broker sends its own statement overnight, and the two are reconciled before the
+money moves.
+
+- **Variation margin.** Each day's mark-to-market on an account's futures: positions held
+  overnight times the change in settlement price, plus the day's trades from their price
+  to the settlement. It is the same number as the futures P&L in the risk workbook.
+  Positive is paid to the account.
+- **Initial margin.** Open contracts at the close times a rate per contract. The
+  exchange's rates are not in the free sources this project uses, so the rate is **an
+  estimate**: the 99th percentile of absolute two-session price moves over the last 250
+  sessions, at the latest price, rounded up to $100. Like an exchange, it reviews the
+  rate on the first session of each month, from prices up to the day before.
+- **The call.** The change in initial margin less variation margin, paid the next
+  morning. Positive means the account pays.
+- **The clearing broker's statement** (`margin/statement.py`). One line per account and
+  contract each session: position, settlement price, variation margin, initial margin.
+  It arrives between 01:00 and 05:00 UTC, before the 06:00 cutoff. It is built from the
+  desk's own figures, with errors injected on purpose:
+  - about 3% of lines are priced at the previous day's settlement, miss one of the day's
+    trades (a give-up not yet claimed), or are left out and sent later;
+  - on half the days a new margin rate starts, one future's lines keep the old rate;
+  - now and then a line for another client's position is booked to one of the desk's
+    accounts.
+
+  Each error is put right one to fifteen settlement days later, or is still open.
+- **Reconciliation.** It uses the trade reconciliation's engine (`recon/engine.py`). A
+  line is identified by date, account and contract, which both sides know. Position and
+  settlement price must match exactly, and cash to the cent. A wrong line stays a break
+  until its correction arrives.
+- **Calls.** The clearing broker's call is worked out from its own lines as they stood at
+  the cutoff, and compared with the desk's. Calls more than a cent apart are disputed.
+
+On the stored data, the desk held $3.7m of initial margin on average over 125 statement
+dates. That is about 15% of its gross futures exposure. The peak was $7.5m on 11 November
+2026.
+
+In force from 1 December:
+
+| Future | Initial margin per contract |
+|---|---|
+| WTI | $12,700 |
+| Brent | $13,200 |
+| Henry Hub | $10,400 |
+| NY Harbor ULSD | $20,300 |
+
+These are probably above the exchange's own rates. The year's large price moves sit in
+the 250-session window, and the estimate gives no credit for offsetting positions.
+
+The planted errors raised 83 breaks. A third of them were variation margin, mostly
+alongside a wrong settlement price. The median break was resolved in three recon days.
+The calls disagreed on 70 of 375 account-days: a median of $36,400, and up to $516,000
+where a missing line took a large position's margin with it. A wrong line is often made
+up in the next day's call, because the change in initial margin is measured from the
+previous statement.
+
+**How it was checked**
+
+- Variation margin over the run adds up to the book's futures P&L, to the cent per
+  line: $2,651,684.66 on the stored data.
+- Over each account's run, the calls add up to the initial margin held at the end less
+  the variation margin received. An account that closes out gets all of its margin back.
+- From the injected errors alone, `margin/run.py` works out which breaks a correct
+  reconciliation must raise each day. It then compares them with the ones raised, break
+  by break: category, line, open day and resolve day. On the stored data, over six seeds
+  at the default error rates and six at much higher ones, all 3,478 expected breaks were
+  found exactly, none missed and none raised without a cause. A clean statement raises no
+  break and no disputed call.
+- The rate is tested on a known sample. A price jump on the review day leaves that
+  month's rate unchanged, and a jump the day before changes only that month's rate.
+- The formulas behind each wrong line are tested by hand. Corrections restore the desk's
+  figures, and a stray position never lands on a contract the account holds.
+- Breaking the code on purpose in 33 places made the tests fail in all 33, after adding
+  tests for seven that first got through.
+- The dashboard section was screenshotted and reviewed in a browser, and the browser
+  console logged no errors.
 
 ## Equity-linked energy model (real data)
 
@@ -897,9 +990,9 @@ Two GitHub Actions workflows, in `.github/workflows/`.
   full test suite on Python 3.11, 3.12 and 3.13. Tests use no network.
 - **Data refresh** (`refresh.yml`). Weekdays at 22:30 UTC, on demand, and when the
   pipeline's code changes. It runs `refresh`, `check`, `export`, `model`, `options`,
-  `backtest`, `forecast` and `curves`, then `simulate`, `reconcile`, `execution` and `risk`
-  on the new prices. It writes the results to the run summary, and keeps the nine
-  workbooks and the logs as a run artifact
+  `backtest`, `forecast` and `curves`, then `simulate`, `reconcile`, `execution`, `risk`
+  and `margin` on the new prices. It writes the results to the run summary, and keeps the
+  ten workbooks and the logs as a run artifact
   for 30 days. Each run adds a day's option quotes to the stored snapshots. A failed
   download or a control error fails the run, and GitHub's default notifications email
   the failure. The database is carried between runs in the Actions cache, so revisions
@@ -939,8 +1032,11 @@ Two GitHub Actions workflows, in `.github/workflows/`.
   built-in market impact. Allocation, confirmation and settlement timings are stylized.
   Futures positions are not rolled or closed before expiry.
 - The counterparty files are generated in a clean, fixed layout. Real files differ by
-  counterparty and need parsing and normalizing first. Only trades and settlements are
-  reconciled, not positions or cash balances.
+  counterparty and need parsing and normalizing first. Trades, settlements and the
+  clearing broker's margin statements are reconciled, but not cash balances.
+- Initial margin rates are estimates from price moves, not the exchange's. Unlike real
+  margin, they give no credit for offsetting positions. Settlement prices are the
+  front-month closes, and all futures clear through one clearing broker.
 - Risk marks ETFs at their closing price, so a dividend shows as a loss, and positions
   carry no financing cost. Pre-trade position limits warn but do not block, so the
   simulated order flow does not depend on them.
@@ -987,13 +1083,15 @@ src/commodity_platform/
   reports.py                   terminal tables and Excel export
   dashboard/                   Streamlit page (app.py), its data (data.py, desk.py,
                                research_view.py, backtest_view.py, curves_view.py,
-                               tca_view.py, risk_view.py), charts
+                               tca_view.py, risk_view.py, margin_view.py), charts
                                and tables
   trading/                     simulated desk: contracts, lifecycle ledger, simulator,
                                counterparty files, blotter views
   recon/                       reconciliation engine, daily run, engine check, report
   execution/                   execution quality: costs, liquidity, outliers, report
   risk/                        limits, pre-trade checks, positions and P&L, VaR, alerts
+  margin/                      margin rates, the desk's margin, the clearing broker's
+                               statement, its reconciliation, report
   backtest/                    signal backtests: signals, engine, robustness, report
   forecast/                    gas storage forecast from degree days, and its report
   curves/                      futures curves: contract months, structure, spreads,

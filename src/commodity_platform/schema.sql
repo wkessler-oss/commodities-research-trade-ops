@@ -475,3 +475,117 @@ CREATE TABLE IF NOT EXISTS risk_positions (
     simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1),
     PRIMARY KEY (date, account_id, key)
 );
+
+-- The clearing broker's daily margin statements as received (simulated): one line per
+-- account and contract. A correction or withdrawal is a new version of the line.
+CREATE TABLE IF NOT EXISTS fcm_records (
+    record_id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL CHECK (source = 'FCM'),
+    counterparty TEXT NOT NULL,
+    ext_ref TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    received_utc TEXT NOT NULL,
+    superseded_utc TEXT,
+    client_ref TEXT NOT NULL,            -- statement date|account|contract
+    statement_date TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    contract TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    quantity REAL NOT NULL,
+    settle_price REAL NOT NULL,
+    variation_margin REAL NOT NULL,      -- USD, positive paid to the account
+    initial_margin REAL NOT NULL,        -- USD
+    cancelled INTEGER NOT NULL DEFAULT 0 CHECK (cancelled IN (0, 1)),
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1),
+    UNIQUE (ext_ref, version)
+);
+
+-- The errors injected into those statements, and when each was corrected (simulated
+-- truth, used only to score the margin reconciliation).
+CREATE TABLE IF NOT EXISTS fcm_injections (
+    injection_id INTEGER PRIMARY KEY,
+    ext_ref TEXT NOT NULL,
+    line_ref TEXT,
+    error TEXT NOT NULL,
+    field TEXT,
+    desk_value TEXT,
+    injected_value TEXT,
+    injected_utc TEXT NOT NULL,
+    corrected_utc TEXT,
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1)
+);
+
+-- Estimated initial margin per contract (from real prices; see margin/rates.py).
+CREATE TABLE IF NOT EXISTS margin_rates (
+    symbol TEXT NOT NULL,
+    effective_from TEXT NOT NULL,
+    price REAL NOT NULL,
+    move_99 REAL NOT NULL,
+    initial_margin REAL NOT NULL,
+    PRIMARY KEY (symbol, effective_from)
+);
+
+-- Margin results for the simulated desk.
+CREATE TABLE IF NOT EXISTS margin_runs (
+    margin_run_id INTEGER PRIMARY KEY,
+    sim_run_id INTEGER NOT NULL REFERENCES sim_runs (run_id),
+    created_at TEXT NOT NULL,
+    first_date TEXT NOT NULL,
+    last_date TEXT NOT NULL,
+    days INTEGER NOT NULL,
+    clearer TEXT NOT NULL,
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1)
+);
+
+-- The desk's own statement lines: what it expects the clearing broker to report.
+CREATE TABLE IF NOT EXISTS margin_lines (
+    margin_run_id INTEGER NOT NULL REFERENCES margin_runs (margin_run_id),
+    line_ref TEXT PRIMARY KEY,
+    date TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    contract TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    quantity REAL NOT NULL,
+    settle_price REAL NOT NULL,
+    variation_margin REAL NOT NULL,
+    initial_margin REAL NOT NULL,
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1)
+);
+
+-- Per account and statement date: the desk's figures, its call, and the clearing
+-- broker's call from its statement as received by the cutoff.
+CREATE TABLE IF NOT EXISTS margin_calls (
+    margin_run_id INTEGER NOT NULL REFERENCES margin_runs (margin_run_id),
+    date TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    variation_margin REAL NOT NULL,
+    initial_margin REAL NOT NULL,
+    im_change REAL NOT NULL,
+    call REAL NOT NULL,                  -- positive: the account pays
+    fcm_call REAL,
+    difference REAL,                     -- clearing broker's call minus the desk's
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1),
+    PRIMARY KEY (date, account_id)
+);
+
+CREATE TABLE IF NOT EXISTS margin_breaks (
+    break_id TEXT PRIMARY KEY,
+    margin_run_id INTEGER NOT NULL REFERENCES margin_runs (margin_run_id),
+    source TEXT NOT NULL,
+    counterparty TEXT NOT NULL,
+    category TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    alloc_id TEXT,                       -- the desk's line
+    ext_ref TEXT,
+    trade_date TEXT NOT NULL,            -- statement date
+    field TEXT,
+    desk_value TEXT,
+    cpty_value TEXT,
+    difference REAL,
+    opened_on TEXT NOT NULL,
+    last_seen_on TEXT NOT NULL,
+    resolved_on TEXT,
+    age_days INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('OPEN', 'RESOLVED')),
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1)
+);

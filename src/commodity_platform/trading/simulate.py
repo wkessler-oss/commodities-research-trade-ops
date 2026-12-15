@@ -24,6 +24,7 @@ import pandas as pd
 
 from .. import db, queries
 from ..config import Catalog, Instrument
+from ..margin import statement as fcm_statement
 from ..risk import pretrade
 from ..risk.limits import Limits
 from ..risk.limits import load as load_limits
@@ -46,7 +47,9 @@ LOT = {"future": 1, "etf": 100}          # contracts / shares per lot
 LOTS = {"future": (1, 40), "etf": (5, 300)}
 SETTLE_HOUR_UTC = 15                     # DVP settlement time on the settlement date
 # Deleted in this order on each run; reconciliation results go with the trades they cover.
-SIMULATED_TABLES = ["risk_positions", "risk_daily", "risk_alerts", "risk_runs",
+SIMULATED_TABLES = ["margin_breaks", "margin_calls", "margin_lines", "margin_runs",
+                    "fcm_injections", "fcm_records",
+                    "risk_positions", "risk_daily", "risk_alerts", "risk_runs",
                     "recon_daily", "recon_trades", "recon_breaks", "recon_runs",
                     "cpty_injections", "cpty_records", "order_injections",
                     "lifecycle_events", "allocations", "executions", "orders", "accounts",
@@ -70,6 +73,10 @@ class Params:
     duplicate_rate: float = 0.005        # confirmations sent twice
     unknown_trade_rate: float = 0.02     # per broker and session: another client's trade
     custodian_error_rate: float = 0.03   # settlement records with an error
+    # Clearing broker's margin statements (margin/statement.py)
+    fcm_error_rate: float = 0.03         # statement lines with an error
+    fcm_unknown_rate: float = 0.03       # per statement: a position that is not the desk's
+    fcm_rate_lag_rate: float = 0.5       # per margin review: one future keeps its old rate
     # Orders entered wrong on purpose, to exercise the pre-trade checks: per session.
     bad_order_rate: float = 0.05
 
@@ -186,9 +193,13 @@ def simulate(conn: sqlite3.Connection, catalog: Catalog, params: Params = Params
                 _bad_order(ledger, bad_rng, run_id, inst, day, count, bars[inst.symbol][day],
                            sessions[inst.symbol], clock, limits)
         statements.generate(conn, params, clock)
+        if conn.execute("SELECT 1 FROM allocations JOIN orders USING (order_id) "
+                        "WHERE contract IS NOT NULL LIMIT 1").fetchone():
+            fcm_statement.generate(conn, catalog, params, clock)
     counts = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
               for t in ["orders", "executions", "allocations", "lifecycle_events",
-                        "cpty_records", "cpty_injections", "order_injections"]}
+                        "cpty_records", "cpty_injections", "order_injections",
+                        "fcm_records", "fcm_injections"]}
     return {"run_id": run_id, **counts}
 
 
