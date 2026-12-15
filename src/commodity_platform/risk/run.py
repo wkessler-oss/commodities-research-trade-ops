@@ -22,11 +22,12 @@ from ..config import Catalog
 from ..execution.tca import adv
 from ..trading import blotter
 from . import book as bk
-from . import pretrade, var
+from . import pretrade, stress, var
 from .limits import Limits
 from .limits import load as load_limits
 
-RISK_TABLES = ["risk_positions", "risk_daily", "risk_alerts", "risk_runs"]
+RISK_TABLES = ["risk_stress_path", "risk_stress_symbols", "risk_stress", "risk_positions",
+               "risk_daily", "risk_alerts", "risk_runs"]
 EOD_HOUR = "T22:00:00Z"          # end-of-day checks run after the US close
 ALERT_COLUMNS = ["stage", "at_utc", "date", "check_name", "scope", "entity", "value",
                  "limit_value", "utilization", "action", "detail"]
@@ -39,6 +40,7 @@ class Result:
     daily: pd.DataFrame
     positions: pd.DataFrame
     replay_mismatches: list[str]     # orders whose rejection the replay disagrees with
+    stressed: stress.Result | None = None
 
 
 def _alert(stage: str, at: str, scope: str, entity: str, found: dict) -> dict:
@@ -134,7 +136,8 @@ def daily_risk(conn: sqlite3.Connection, catalog: Catalog, book: bk.Book) -> pd.
     return out
 
 
-def run(conn: sqlite3.Connection, catalog: Catalog, limits: Limits | None = None) -> Result:
+def run(conn: sqlite3.Connection, catalog: Catalog, limits: Limits | None = None,
+        scenarios: stress.Scenarios | None = None) -> Result:
     info = blotter.run_info(conn)
     if info is None:
         raise ValueError("no simulated trades: run `cplat simulate` first")
@@ -143,6 +146,9 @@ def run(conn: sqlite3.Connection, catalog: Catalog, limits: Limits | None = None
     daily = daily_risk(conn, catalog, book)
     pre, mismatches = pre_trade(conn, catalog, book, limits)
     alerts = pd.DataFrame(pre + end_of_day(book, daily, limits), columns=ALERT_COLUMNS)
+    scenarios = scenarios or stress.load(catalog=catalog)
+    inputs = stress.inputs(conn, catalog, scenarios)
+    stressed = stress.run(book.positions, inputs)
     alerts = alerts.sort_values(["at_utc", "stage", "check_name", "entity"],
                                 kind="stable").reset_index(drop=True)
     positions = book.positions.assign(date=book.positions.date.dt.date.astype(str))
@@ -150,13 +156,30 @@ def run(conn: sqlite3.Connection, catalog: Catalog, limits: Limits | None = None
         for table in RISK_TABLES:
             conn.execute(f"DELETE FROM {table}")
         run_id = conn.execute(
-            "INSERT INTO risk_runs (sim_run_id, created_at, limits) VALUES (?,?,?)",
-            (info["run_id"], db.stamp(db.utcnow()), json.dumps(limits.as_dict()))).lastrowid
+            "INSERT INTO risk_runs (sim_run_id, created_at, limits, stress) VALUES (?,?,?,?)",
+            (info["run_id"], db.stamp(db.utcnow()), json.dumps(limits.as_dict()),
+             stress.to_json(scenarios))).lastrowid
         _store(conn, "risk_alerts", alerts.assign(risk_run_id=run_id))
         _store(conn, "risk_daily", daily.reset_index().assign(
             date=lambda f: f.date.dt.date.astype(str), risk_run_id=run_id))
         _store(conn, "risk_positions", positions.assign(risk_run_id=run_id))
-    return Result(run_id, alerts, daily, book.positions, mismatches)
+        _store(conn, "risk_stress", _dated(stressed.summary, "date", "worst_on")
+               .assign(risk_run_id=run_id))
+        _store(conn, "risk_stress_symbols", _dated(stressed.by_symbol, "date")
+               .assign(risk_run_id=run_id))
+        _store(conn, "risk_stress_path", _dated(stressed.path, "day")
+               .assign(risk_run_id=run_id))
+        conn.execute("DELETE FROM stress_moves")
+        _store(conn, "stress_moves", stress.scenario_moves(inputs)
+               .rename(columns={"end": "end_move"}))
+    return Result(run_id, alerts, daily, book.positions, mismatches, stressed)
+
+
+def _dated(frame: pd.DataFrame, *columns: str) -> pd.DataFrame:
+    out = frame.copy()
+    for c in columns:
+        out[c] = pd.to_datetime(out[c]).dt.date.astype(str).where(out[c].notna(), None)
+    return out
 
 
 def _store(conn: sqlite3.Connection, table: str, frame: pd.DataFrame) -> None:
@@ -171,7 +194,8 @@ def stored(conn: sqlite3.Connection) -> dict[str, pd.DataFrame] | None:
     if run.empty:
         return None
     out = {"run": run}
-    for name in ("alerts", "daily", "positions"):
+    for name in ("alerts", "daily", "positions", "stress", "stress_symbols", "stress_path"):
         out[name] = pd.read_sql(f"SELECT * FROM risk_{name}", conn).drop(
             columns=["risk_run_id", "simulated"])
+    out["stress_moves"] = pd.read_sql("SELECT * FROM stress_moves", conn)
     return out

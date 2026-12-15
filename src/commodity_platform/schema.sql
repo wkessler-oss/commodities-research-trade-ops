@@ -427,6 +427,7 @@ CREATE TABLE IF NOT EXISTS risk_runs (
     sim_run_id INTEGER NOT NULL REFERENCES sim_runs (run_id),
     created_at TEXT NOT NULL,
     limits TEXT NOT NULL,
+    stress TEXT NOT NULL,                -- the stress scenarios used, as JSON
     simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1)
 );
 
@@ -588,4 +589,57 @@ CREATE TABLE IF NOT EXISTS margin_breaks (
     age_days INTEGER NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('OPEN', 'RESOLVED')),
     simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1)
+);
+
+-- Stress tests of the simulated desk: each scenario on each day's closing positions.
+CREATE TABLE IF NOT EXISTS risk_stress (
+    risk_run_id INTEGER NOT NULL REFERENCES risk_runs (risk_run_id),
+    date TEXT NOT NULL,
+    scenario TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    pnl_worst REAL NOT NULL,             -- the desk's P&L at the worst point
+    worst_on TEXT,                       -- historical replays: the session it fell on
+    pnl_end REAL NOT NULL,               -- at the end of the replay
+    futures_worst REAL NOT NULL,         -- the futures part: variation margin
+    gross_after REAL NOT NULL,           -- gross exposure at the worst point
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1),
+    PRIMARY KEY (date, scenario)
+);
+
+CREATE TABLE IF NOT EXISTS risk_stress_symbols (
+    risk_run_id INTEGER NOT NULL REFERENCES risk_runs (risk_run_id),
+    date TEXT NOT NULL,
+    scenario TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    pnl REAL NOT NULL,                   -- at the scenario's worst point for the desk
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1),
+    PRIMARY KEY (date, scenario, symbol)
+);
+
+-- The desk's P&L through each historical replay, on the last date's positions.
+CREATE TABLE IF NOT EXISTS risk_stress_path (
+    risk_run_id INTEGER NOT NULL REFERENCES risk_runs (risk_run_id),
+    scenario TEXT NOT NULL,
+    day TEXT NOT NULL,
+    pnl REAL NOT NULL,
+    simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1),
+    PRIMARY KEY (scenario, day)
+);
+
+-- What each scenario does to each instrument (from real prices; see risk/stress.py).
+CREATE TABLE IF NOT EXISTS stress_moves (
+    scenario TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    measure TEXT NOT NULL,               -- "price" (USD) or "return" (fraction)
+    end_move REAL,
+    low REAL,
+    high REAL,
+    gaps INTEGER,
+    sessions INTEGER,
+    m1 REAL,
+    m2 REAL,
+    m3 REAL,
+    m6 REAL,
+    m12 REAL,
+    PRIMARY KEY (scenario, symbol)
 );

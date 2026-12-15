@@ -16,7 +16,8 @@ from datetime import datetime
 
 import pandas as pd
 
-from ..risk import report
+from ..curves import curve
+from ..risk import report, stress
 from ..risk import run as risk_run
 from ..risk.limits import Limits
 from .desk import has_tables
@@ -139,3 +140,60 @@ def workbook(r: Risk, sim_run: dict, generated: datetime) -> bytes:
     buffer = io.BytesIO()
     report.to_excel(r.sheets, report.notes(sim_run, generated), buffer)
     return buffer.getvalue()
+
+
+# --- stress tests ---------------------------------------------------------------------
+
+
+def scenarios(r: Risk) -> stress.Scenarios:
+    return stress.from_json(r.run.stress)
+
+
+def stress_lines(r: Risk) -> pd.DataFrame:
+    """Per close: VaR beside the worst loss in a historical replay and in a curve shock."""
+    h = r.sheets["Stress history"]
+    out = pd.DataFrame({"VaR 99%": h.var_99.to_numpy(),
+                        "Worst historical replay": h.worst_historical.to_numpy(),
+                        "Worst curve shock": h.worst_curve.to_numpy()},
+                       index=pd.to_datetime(h.date))
+    return out
+
+
+def stress_path(r: Risk, scenario: str) -> pd.Series:
+    """The desk's P&L through a historical replay, on the last close's positions."""
+    p = r.stored["stress_path"]
+    p = p[p.scenario == scenario]
+    out = pd.Series(p.pnl.to_numpy(), index=pd.to_datetime(p.day), name=scenario)
+    start = next((s.start for s in scenarios(r).historical if s.name == scenario), None)
+    if start is not None:      # the replay starts from nothing at the first close
+        out = pd.concat([pd.Series([0.0], index=[pd.Timestamp(start)]), out])
+    return out.rename(scenario)
+
+
+def stress_by_symbol(r: Risk, scenario: str) -> pd.DataFrame:
+    """P&L per instrument at the scenario's worst point, on the last close."""
+    b = r.stored["stress_symbols"]
+    last = b[(b.date == b.date.max()) & (b.scenario == scenario)]
+    return last[["symbol", "pnl"]].reset_index(drop=True)
+
+
+def stress_moves(r: Risk, scenario: str) -> pd.DataFrame:
+    m = r.stored["stress_moves"]
+    return m[m.scenario == scenario].drop(columns="scenario").dropna(axis=1, how="all") \
+        .reset_index(drop=True)
+
+
+def shocked_curves(conn: sqlite3.Connection, catalog, r: Risk) -> dict[tuple[str, str],
+                                                                       pd.DataFrame]:
+    """Each future's latest curve before and after each curve shock."""
+    markets = curve.load_all(conn, catalog)
+    out = {}
+    for s in scenarios(r).curve:
+        for symbol, m in markets.items():
+            if s.futures and symbol not in s.futures:
+                continue
+            try:
+                out[(s.name, symbol)] = stress.shocked_curve(m, s)
+            except ValueError:
+                continue
+    return out

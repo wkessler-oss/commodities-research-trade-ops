@@ -239,6 +239,9 @@ def cmd_risk(conn, catalog, args) -> int:
     test = sheets["VaR backtest"].iloc[0]
     print(f"\nVaR backtest: loss exceeded VaR on {test.exceptions:.0f} of {test.days:.0f} "
           f"days (expected {test.expected:.1f}), Kupiec p = {test.kupiec_p:.2f}")
+    shown = sheets["Stress tests"][["scenario", "pnl_worst", "worst_on", "futures_worst",
+                                    "var_multiple", "daily_loss_use", "gross_use", "action"]]
+    print(f"\nStress tests on the positions at that close\n{risk_report.for_terminal(shown)}")
     if result.replay_mismatches:
         print(f"Replay disagrees with the simulator on {result.replay_mismatches}",
               file=sys.stderr)

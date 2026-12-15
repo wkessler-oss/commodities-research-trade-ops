@@ -727,6 +727,34 @@ def test_execution_and_risk_tabs(monkeypatch, desk_store, tca, risk):
                for c in at.caption)
 
 
+def test_stress_section(monkeypatch, desk_store, risk):
+    table = risk.sheets["Stress tests"]
+    names = [s.name for s in rv.scenarios(risk).all]
+    assert set(table.scenario) == set(names)
+    lines = rv.stress_lines(risk)
+    assert list(lines.columns) == ["VaR 99%", "Worst historical replay", "Worst curve shock"]
+    assert lines["VaR 99%"].iloc[-1] == risk.stored["daily"].var_99.iloc[-1]
+    replay = rv.scenarios(risk).historical[0]
+    path = rv.stress_path(risk, replay.name)
+    assert path.iloc[0] == 0 and path.index[0] == pd.Timestamp(replay.start)
+    row = table.set_index("scenario").loc[replay.name]
+    assert path.iloc[-1] == pytest.approx(row.pnl_end)
+    assert path.min() == pytest.approx(min(row.pnl_worst, 0))
+    by = rv.stress_by_symbol(risk, replay.name)
+    assert by.pnl.sum() == pytest.approx(row.pnl_worst)
+    at = run_app(monkeypatch, desk_store)
+    assert not at.exception
+    assert "Stress tests" in [x.value for x in at.subheader]
+    assert any(c.value.startswith("Today's positions under real past shocks")
+               for c in at.caption)
+    # A curve shock draws the shocked curve, for the futures it applies to.
+    at.selectbox(key="stress_scenario").set_value("Winter gas spread blows out").run()
+    assert not at.exception
+    assert at.segmented_control(key="stress_future").options == ["NG"]
+    assert any(c.value == "The latest stored curve before and after the shock."
+               for c in at.caption)
+
+
 def test_margin_section(monkeypatch, desk_store):
     conn = dd.connect_read_only(desk_store)
     try:

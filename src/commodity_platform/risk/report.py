@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from .. import workbook
-from . import var
+from . import stress, var
 from .limits import Limits
 
 LABELS = {
@@ -29,22 +29,39 @@ LABELS = {
     "expected": "Expected", "kupiec_p": "Kupiec p-value", "next_held_pnl":
     "Next day P&L on held positions (USD)", "item": "Item", "limit": "Limit",
     "unit": "Unit",
+    # stress tests
+    "scenario": "Scenario", "kind": "Kind", "description": "What moves",
+    "pnl_worst": "P&L at the worst point (USD)", "worst_on": "Worst point on",
+    "pnl_end": "P&L at the end (USD)",
+    "futures_worst": "Futures part: variation margin (USD)",
+    "gross_after": "Gross after (USD)", "loss": "Loss (USD)", "var_multiple": "Loss / VaR",
+    "daily_loss_use": "Loss / daily loss limit", "gross_use": "Gross / gross limit",
+    "worst_historical": "Worst historical replay loss (USD)",
+    "worst_curve": "Worst curve shock loss (USD)", "worst_scenario": "Worst scenario",
+    "measure": "Measured in", "end_move": "Move at the end", "low": "Lowest",
+    "high": "Highest", "gaps": "Sessions without a move", "sessions": "Sessions",
+    "m1": "Front month", "m2": "2nd month", "m3": "3rd month", "m6": "6th month",
+    "m12": "12th month",
 }
-PERCENT = {"utilization", "var_use", "share_of_gross", "net_use"}
+PERCENT = {"utilization", "var_use", "share_of_gross", "net_use", "daily_loss_use",
+           "gross_use", "m1", "m2", "m3", "m6", "m12"}
 WHOLE = {"net_value", "gross_value", "pnl", "held_pnl", "cum_pnl", "drawdown", "var_99",
          "es_975", "market_value", "quantity", "net_quantity", "net_limit", "alerts",
-         "next_held_pnl", "days", "exceptions"}
+         "next_held_pnl", "days", "exceptions", "pnl_worst", "pnl_end", "futures_worst",
+         "gross_after", "loss", "worst_historical", "worst_curve", "gaps", "sessions"}
 
 
 def number_format(column: str) -> str | None:
     if column in PERCENT:
         return "0.0%"
-    if column in WHOLE:
+    if column in WHOLE or column.isupper():     # upper case: an instrument's P&L
         return "#,##0"
     if column == "mark":
         return "#,##0.0000"
-    if column in ("value", "limit_value", "expected", "kupiec_p"):
+    if column in ("value", "limit_value", "expected", "kupiec_p", "var_multiple"):
         return "#,##0.00"
+    if column in ("end_move", "low", "high"):     # dollars or a fraction, by row
+        return "#,##0.000"
     return None
 
 
@@ -90,6 +107,57 @@ def backtest(s: dict[str, pd.DataFrame]) -> tuple[pd.DataFrame, pd.DataFrame]:
     return summary, hits[["date", "var_99", "next_held_pnl"]].reset_index(drop=True)
 
 
+def scenario_descriptions(run: pd.Series) -> dict[str, tuple[str, str]]:
+    """Each stress scenario's kind and a short description, from the run's JSON."""
+    return {sc.name: (sc.kind, stress.describe(sc))
+            for sc in stress.from_json(run.stress).all}
+
+
+def stress_table(s: dict[str, pd.DataFrame], limits: Limits) -> pd.DataFrame:
+    """Each scenario on the last close's positions, against VaR and the limits."""
+    st = s["stress"]
+    if st.empty:
+        return pd.DataFrame()
+    last = st[st.date == st.date.max()].copy()
+    var_99 = s["daily"].set_index("date").var_99.get(last.date.iloc[0], np.nan)
+    described = scenario_descriptions(s["run"].iloc[0])
+    last["description"] = last.scenario.map(lambda n: described.get(n, ("", ""))[1])
+    last["loss"] = (-last.pnl_worst).clip(lower=0)
+    last["var_multiple"] = last.loss / var_99
+    last["daily_loss_use"] = last.loss / limits.daily_loss
+    last["gross_use"] = last.gross_after / limits.gross
+    worst = last[["daily_loss_use", "gross_use"]].max(axis=1)
+    last["action"] = np.select([worst > 1, worst >= limits.warn_at], ["BREACH", "WARN"], "")
+    columns = ["date", "scenario", "kind", "description", "pnl_worst", "worst_on", "pnl_end",
+               "futures_worst", "loss", "var_multiple", "daily_loss_use", "gross_after",
+               "gross_use", "action"]
+    return last.sort_values("pnl_worst")[columns].reset_index(drop=True)
+
+
+def stress_by_symbol(s: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """P&L per instrument at each scenario's worst point, on the last close."""
+    b = s["stress_symbols"]
+    if b.empty:
+        return pd.DataFrame()
+    last = b[b.date == b.date.max()]
+    wide = last.pivot(index="scenario", columns="symbol", values="pnl").fillna(0.0)
+    order = s["stress"].pipe(lambda f: f[f.date == f.date.max()]).set_index("scenario")
+    wide = wide.reindex(order.sort_values("pnl_worst").index)
+    wide["pnl"] = wide.sum(axis=1)
+    return wide.rename_axis(columns=None).reset_index()
+
+
+def stress_history(s: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Per close: VaR beside the worst loss in a historical replay and in a curve shock."""
+    st = s["stress"].assign(loss=lambda f: (-f.pnl_worst).clip(lower=0))
+    hist = st[st.kind == "historical"].groupby("date").loss.max().rename("worst_historical")
+    curve = st[st.kind != "historical"].groupby("date").loss.max().rename("worst_curve")
+    top = st.sort_values("loss").groupby("date").tail(1).set_index("date").scenario
+    out = s["daily"].set_index("date")[["var_99"]].join([hist, curve])
+    out["worst_scenario"] = top
+    return out.reset_index()
+
+
 def limits_table(limits: Limits) -> pd.DataFrame:
     rows = [
         ("Warn at", limits.warn_at, "share of a limit", "all"),
@@ -119,6 +187,10 @@ def tables(s: dict[str, pd.DataFrame], limits: Limits) -> dict[str, pd.DataFrame
         "Daily risk": daily(s, limits),
         "VaR backtest": summary,
         "VaR exceptions": hits,
+        "Stress tests": stress_table(s, limits),
+        "Stress by instrument": stress_by_symbol(s),
+        "Stress history": stress_history(s),
+        "Stress moves": s["stress_moves"],
         "Rejected orders": rejected.reset_index(drop=True),
         "Alerts": alerts,
         "Positions": s["positions"][s["positions"].date == s["positions"].date.max()]
@@ -149,6 +221,21 @@ def notes(run: dict, generated: datetime) -> pd.DataFrame:
          "Returns spanning a futures roll count as no move."),
         ("Backtest", "Each day's VaR against the next day's P&L on positions held "
          "overnight. Kupiec's test asks whether the number of exceptions fits 1%."),
+        ("Stress tests", "Scenarios in config/stress.toml, on each close's positions. "
+         "Historical replays apply real moves over a past window one session at a time; "
+         "each futures position moves like the contract in its place on the curve then "
+         "(second and third months from stored contracts or EIA's series to April 2024; "
+         "later months like the third). On the session after an expiry the front month's "
+         "move is measured from that contract's price the day before. A move that cannot "
+         "be measured like for like counts as none (Stress moves: sessions without a "
+         "move). ETFs move by their adjusted returns. Curve shocks move each contract by "
+         "its place on the curve or its delivery month; USO and UNG move like the front "
+         "month of crude and gas, XLE not at all."),
+        ("Stress results", "P&L at the worst point of each replay (for a shock, its only "
+         "point) and at the end. The futures part is the variation margin the desk would "
+         "pay. The loss is shown as a multiple of that day's VaR and against the daily "
+         "loss limit, and gross exposure after the move against the gross limit: BREACH "
+         "beyond a limit, WARN from the warn-at share."),
         ("Limits", "ETF marks are closing prices, so a dividend shows as a loss. Positions "
          "carry no financing cost."),
     ]

@@ -33,7 +33,7 @@ import pandas as pd
 from .. import queries
 from ..config import Catalog
 from ..risk import book as bk
-from ..trading.contracts import MONTH_CODES, contract_code
+from ..trading.contracts import contract_code, contract_month
 from . import rates as rt
 
 CLEARER = "FCM-A"
@@ -118,10 +118,7 @@ def futures_pnl(book: bk.Book) -> float:
 
 def next_month(contract: str, symbol: str) -> str:
     """The contract a month after `contract`: CLF27 to CLG27, CLZ26 to CLF27."""
-    code = contract[len(symbol):]
-    month = pd.Timestamp(year=2000 + int(code[1:]), month=MONTH_CODES.index(code[0]) + 1,
-                         day=1)
-    return contract_code(symbol, month + pd.DateOffset(months=1))
+    return contract_code(symbol, contract_month(contract, symbol) + pd.DateOffset(months=1))
 
 
 def previous_session(marks_index: pd.DatetimeIndex, day: pd.Timestamp) -> pd.Timestamp | None:

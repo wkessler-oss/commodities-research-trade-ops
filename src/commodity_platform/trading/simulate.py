@@ -49,6 +49,7 @@ SETTLE_HOUR_UTC = 15                     # DVP settlement time on the settlement
 # Deleted in this order on each run; reconciliation results go with the trades they cover.
 SIMULATED_TABLES = ["margin_breaks", "margin_calls", "margin_lines", "margin_runs",
                     "fcm_injections", "fcm_records",
+                    "risk_stress_path", "risk_stress_symbols", "risk_stress",
                     "risk_positions", "risk_daily", "risk_alerts", "risk_runs",
                     "recon_daily", "recon_trades", "recon_breaks", "recon_runs",
                     "cpty_injections", "cpty_records", "order_injections",

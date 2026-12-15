@@ -39,6 +39,7 @@ from commodity_platform.margin import rates as margin_rates
 from commodity_platform.margin import report as margin_report
 from commodity_platform.recon import report as recon_report
 from commodity_platform.risk import report as risk_report
+from commodity_platform.risk import stress
 from commodity_platform.risk import var as risk_var
 
 # Short labels for the price tiles; the full name is in each tile's help.
@@ -139,6 +140,15 @@ def risk_snapshot(path: str, modified: float) -> rv.Risk | None:
     conn = dd.connect_read_only(Path(path))
     try:
         return rv.load(conn)
+    finally:
+        conn.close()
+
+
+@st.cache_data(show_spinner="Shocking the curves...", max_entries=2)
+def stress_curves(path: str, modified: float) -> dict[tuple[str, str], pd.DataFrame]:
+    conn = dd.connect_read_only(Path(path))
+    try:
+        return rv.shocked_curves(conn, load_catalog(), risk_snapshot(path, modified))
     finally:
         conn.close()
 
@@ -1109,6 +1119,8 @@ def risk(r: rv.Risk | None, desk: dk.Desk | None, path: Path, catalog) -> None:
                f"days, against {test.expected:.1f} expected at 99%; Kupiec's test gives "
                f"p = {test.kupiec_p:.2f} (below 0.05 would reject the model).")
 
+    stress_section(r, path, catalog)
+
     exposure = rv.exposure(r)
     symbols = [i.symbol for i in catalog.instruments]
     exposure = exposure.set_index("symbol").reindex(
@@ -1167,6 +1179,86 @@ def risk(r: rv.Risk | None, desk: dk.Desk | None, path: Path, catalog) -> None:
         "Download the risk workbook", risk_workbook(str(path), path.stat().st_mtime),
         file_name=f"risk_{h['date']}.xlsx", icon=":material/download:",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+def stress_section(r: rv.Risk, path: Path, catalog) -> None:
+    limits = r.limits
+    table_ = r.sheets["Stress tests"]
+    st.subheader("Stress tests")
+    if table_.empty:
+        st.caption("No positions to stress.")
+        return
+    day = table_.date.iloc[0]
+    worst = table_.iloc[0]
+    st.caption(f"Today's positions under real past shocks and made-up curve moves "
+               f"(config/stress.toml). At the close of {day} the worst is "
+               f"**{worst.scenario}**: {usd_m(worst.pnl_worst)}, "
+               f"{worst.var_multiple:.1f} times that day's VaR.")
+    st.altair_chart(charts.lines_with_limit(
+        rv.stress_lines(r), "USD", "$,.0f",
+        charts.named_scale(["VaR 99%", "Worst historical replay", "Worst curve shock"]),
+        limits.daily_loss, limits.warn_at * limits.daily_loss), width="stretch")
+    st.caption(f"Each close's 1-day VaR beside the largest loss in any historical replay "
+               f"and in any curve shock. Dashed: the daily loss limit "
+               f"(${limits.daily_loss / 1e6:,.2f}m, red) and its warning level. A replay "
+               "runs over days or weeks, so it is checked against the daily limit as the "
+               "loss the desk could take before it could act.")
+    shown = table_[["scenario", "pnl_worst", "worst_on", "futures_worst", "var_multiple",
+                    "daily_loss_use", "gross_use", "action"]]
+    table(shown, labels={**risk_report.LABELS, "pnl_worst": "P&L, worst point",
+                         "worst_on": "Worst point on", "futures_worst": "Variation margin",
+                         "daily_loss_use": "Vs daily loss limit",
+                         "gross_use": "Gross vs limit"},
+          stale=shown.action.eq("BREACH").to_numpy())
+    st.caption("In USD. P&L at the replay's worst point (a curve shock has only one), and "
+               "the futures part of it: variation margin, paid by the desk the next "
+               "morning where negative. Shaded: beyond the daily loss limit or, after the "
+               "move, the gross exposure limit. The workbook also has each replay's P&L at "
+               "its end.")
+
+    scenarios = rv.scenarios(r)
+    names = [s.name for s in scenarios.all]
+    pick = st.selectbox("Scenario", names, key="stress_scenario")
+    chosen = next(s for s in scenarios.all if s.name == pick)
+    st.caption(" ".join(x for x in (stress.describe(chosen).capitalize() + ".", chosen.note)
+                        if x))
+    symbols = [i.symbol for i in catalog.instruments]
+    left, right = st.columns(2)
+    with left:
+        by = rv.stress_by_symbol(r, pick)
+        by = by.set_index("symbol").reindex([s for s in symbols if s in set(by.symbol)]) \
+            .reset_index()
+        st.altair_chart(charts.pnl_bars(by, charts.symbol_scale(symbols, by.symbol.tolist()),
+                                        "P&L, USD"), width="stretch")
+        st.caption("P&L per instrument at the scenario's worst point for the desk.")
+    with right:
+        if chosen.kind == "historical":
+            path_ = rv.stress_path(r, pick)
+            st.altair_chart(charts.lines(path_.to_frame("Desk P&L"), "USD", "$,.0f",
+                                         charts.named_scale(["Desk P&L"]), zero=True,
+                                         axis_fmt="$,.2s", date_fmt="%d %b %Y"),
+                            width="stretch")
+            st.caption(f"The desk's P&L through the replay, on the positions at the close "
+                       f"of {day}.")
+        else:
+            curves = stress_curves(str(path), path.stat().st_mtime)
+            futures = [sym for (name, sym) in curves if name == pick]
+            if futures:
+                sym = st.segmented_control("Future", futures, default=futures[0],
+                                           key="stress_future") or futures[0]
+                wide = curves[(pick, sym)].rename(columns={"now": "Latest",
+                                                           "shocked": "Shocked"})
+                st.altair_chart(charts.forward_curve(
+                    wide, sym, "$,.2f" if sym in ("CL", "BZ") else "$,.3f",
+                    charts.named_scale(["Latest", "Shocked"])), width="stretch")
+                st.caption("The latest stored curve before and after the shock.")
+    moves = rv.stress_moves(r, pick)
+    with st.expander("What the scenario does to each instrument"):
+        table(moves, labels=risk_report.LABELS)
+        st.caption("Replays: the front month's (or ETF's) cumulative move, in dollars where "
+                   "measured in price, as a fraction where in return; and the sessions with "
+                   "no like-for-like move, which count as none. Curve shocks: the move by "
+                   "place on the curve.")
 
 
 def margin_section(m: mv.Margin | None, path: Path) -> None:

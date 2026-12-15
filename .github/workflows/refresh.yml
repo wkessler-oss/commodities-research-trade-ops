@@ -31,6 +31,7 @@ on:
       - "src/commodity_platform/forecast/**"
       - "src/commodity_platform/curves/**"
       - "config/limits.toml"
+      - "config/stress.toml"
       - "src/commodity_platform/workbook.py"
 
 permissions:

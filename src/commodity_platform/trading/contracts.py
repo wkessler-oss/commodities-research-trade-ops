@@ -24,6 +24,13 @@ def contract_code(symbol: str, month: pd.Timestamp) -> str:
     return f"{symbol}{MONTH_CODES[month.month - 1]}{month.year % 100:02d}"
 
 
+def contract_month(code: str, symbol: str) -> pd.Timestamp:
+    """The delivery month of a contract code: CLF27 is January 2027."""
+    letters = code[len(symbol):]
+    return pd.Timestamp(year=2000 + int(letters[1:]),
+                        month=MONTH_CODES.index(letters[0]) + 1, day=1)
+
+
 def front_contract(inst: Instrument, day: pd.Timestamp,
                    sessions: pd.DatetimeIndex) -> tuple[str, pd.Timestamp]:
     """(code, last trading day) of the front contract on `day`: the nearest one whose

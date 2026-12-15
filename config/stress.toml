@@ -1,0 +1,82 @@
+# Stress scenarios for the simulated desk (risk/stress.py).
+#
+# Historical scenarios replay real price moves over a past window on today's positions:
+# each position moves like the contract that held its place on the curve then. The
+# replay starts from the close on `start` and runs to the close on `end`; the result is
+# the worst point along the way and where it ended.
+#
+#   moves = "return"  percentage moves, applied to today's prices
+#   moves = "price"   price changes in dollars, for a window in which a percentage move
+#                     has no meaning (a price going through zero). ETFs always move in
+#                     percent.
+#
+# Curve shocks move each futures contract by its place on the curve (1 = front month):
+#
+#   kind = "parallel"  every month by `size`
+#   kind = "tilt"      the front month by `near`, the 13th by `far`, straight in between
+#                      and `far` beyond
+#   kind = "months"    by delivery month: `months` maps month number to the move;
+#                      months not listed do not move
+#
+# `futures` limits a shock to some futures; leave it out for all of them.
+
+[[historical]]
+name = "WTI below zero, April 2020"
+start = 2020-04-17
+end = 2020-04-24
+moves = "price"
+note = """The expiring May WTI contract settled at -$37.63 on 20 April 2020, as holders \
+with nowhere to store crude paid to get out. The next month fell far less."""
+
+[[historical]]
+name = "Texas freeze, February 2021"
+start = 2021-02-05
+end = 2021-02-24
+moves = "return"
+note = """Winter Storm Uri froze gas wells and pipelines across Texas. Spot gas traded \
+above $20 at Henry Hub; the futures, for March delivery, moved far less."""
+
+[[historical]]
+name = "Russia invades Ukraine, March 2022"
+start = 2022-02-23
+end = 2022-03-16
+moves = "return"
+note = """Crude and diesel rose for two weeks after the invasion on 24 February 2022, \
+peaking on 8 March, then gave much of it back."""
+
+[[curve]]
+name = "Every curve up 20%"
+kind = "parallel"
+size = 0.20
+
+[[curve]]
+name = "Every curve down 20%"
+kind = "parallel"
+size = -0.20
+
+[[curve]]
+name = "Near months down, far months up"
+kind = "tilt"
+near = -0.15
+far = 0.05
+
+[[curve]]
+name = "Near months up, far months down"
+kind = "tilt"
+near = 0.15
+far = -0.05
+
+[[curve]]
+name = "Winter gas spread blows out"
+kind = "months"
+futures = ["NG"]
+months = { 12 = 0.30, 1 = 0.30, 2 = 0.30, 3 = 0.30, 4 = -0.10, 5 = -0.10, 6 = -0.10, 7 = -0.10, 8 = -0.10, 9 = -0.10, 10 = -0.10 }
+note = """Winter delivery months (December to March) up 30%, summer months (April to \
+October) down 10%: the premium for winter gas widens, as in a cold snap with low \
+storage."""
+
+# Under curve shocks, these ETFs move like the front month of the future they hold.
+# Other ETFs (energy equities) do not move.
+[etf_follows]
+USO = "CL"
+UNG = "NG"

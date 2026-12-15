@@ -30,6 +30,7 @@ labeled as simulated in the database, the command output and this README.
 | Gas storage forecast from the weather (NOAA degree days) | Done |
 | Futures curves: single contract months, structure, spreads, the backtests' roll gap | Done |
 | Margin: variation and initial margin, calls, clearing broker statement reconciliation (simulated) | Done |
+| Stress tests: historical replays and curve shocks, against VaR and the limits (simulated) | Done |
 
 ## Quick start
 
@@ -48,7 +49,7 @@ uv run cplat simulate       # rebuild the simulated trading desk (--seed N)
 uv run cplat blotter        # lifecycle status, orders and latest simulated trades
 uv run cplat reconcile      # reconcile them to broker and custodian files; Excel report
 uv run cplat execution      # execution quality against real market data; Excel report
-uv run cplat risk           # positions, P&L, VaR and every limit alert; Excel report
+uv run cplat risk           # positions, P&L, VaR, stress tests, limit alerts; Excel report
 uv run cplat margin         # margin calls, reconciled to the clearing broker; Excel report
 uv run cplat model          # company models from SEC filings; Excel report
 uv run cplat options        # implied vol, skew and the earnings move; Excel report
@@ -369,7 +370,11 @@ store as the command line, through a read-only connection.
 - **Risk (simulated).** Gross and net exposure, VaR against its limit, cumulative P&L
   with 60-day trends, limit breaches and rejected orders. VaR and expected shortfall
   against the limit and warning level, cumulative P&L and drawdown, and the VaR backtest
-  with the days a loss went beyond VaR in red. Exposure per instrument at the last close
+  with the days a loss went beyond VaR in red. Stress tests: VaR beside the worst loss in
+  a historical replay and in a curve shock, against the daily loss limit; every scenario
+  on the last close's positions with its limit checks; and for any one, its P&L by
+  instrument, the desk's P&L through a replay or the shocked curve, and what it does to
+  each instrument. Exposure per instrument at the last close
   against its net position limit. The alert log, filtered by stage, check and action, with
   breaches and rejections shaded, and the orders rejected at entry. Positions per account
   at any close, the limits, and the same workbook as `cplat risk` to download. Limits are
@@ -401,6 +406,8 @@ has none.
 
 ![Risk tab](docs/dashboard-risk.png)
 
+![Stress tests on the Risk tab](docs/dashboard-stress.png)
+
 ![Margin on the Risk tab](docs/dashboard-margin.png)
 
 ![Breaks tab](docs/dashboard-breaks.png)
@@ -421,7 +428,10 @@ has none.
   its filters and picking an order or a break renders its detail; before
   reconciliation, the Breaks tab says what to run. The Execution and Risk tabs follow
   their controls, including an order that never filled, and before a risk run the Risk
-  tab says what to run. The margin section's tiles and chart agree with the stored
+  tab says what to run. The stress views agree with the risk workbook: a replay's path
+  starts at zero and ends at its stored end, and its instruments add up to its worst
+  point; picking a curve shock draws the shocked curve for the futures it moves. The
+  margin section's tiles and chart agree with the stored
   margin run, and before one it says what to run.
 - The desk views agree with their sources: weekly traded value sums to the blotter's
   notional, open items by day end at the stored open count, category counts add up to
@@ -635,6 +645,32 @@ when, which check, what it applies to, the value, the limit, its use, the action
 - **End of day.** VaR, gross exposure, daily loss, net position per instrument, and the
   largest instrument's share of gross exposure. A warning from 80% of a limit, a breach
   beyond it.
+- **Stress tests** (`risk/stress.py`, scenarios in `config/stress.toml`). Each close's
+  positions under eight scenarios.
+  - *Historical replays* apply real moves over a past window, one session at a time:
+    WTI below zero (17–24 April 2020), the Texas freeze (5–24 February 2021), and the two
+    weeks after Russia invaded Ukraine (23 February–16 March 2022).
+    - Each futures position moves like the contract that held its place on the curve
+      then. The front month moves like the front month, and the second like the second,
+      from EIA's contract 2 and 3 settlements before April 2024.
+    - On the session after an expiry, the front month's move is measured from that
+      contract's price the day before, when it was the second month.
+    - April 2020 is replayed in dollar price changes, because the expiring contract went
+      from $18.27 to −$37.63 and a percentage move through zero means nothing. The other
+      replays use percentage moves.
+    - A move that cannot be measured like for like counts as none, and is reported. In
+      2022 that is two Brent sessions at its roll, with no second contract stored.
+  - *Curve shocks* move each contract by its place on the curve or its delivery month:
+    - every curve up or down 20%;
+    - the front month 15% one way and the 13th month 5% the other;
+    - winter gas (December to March) up 30% and summer down 10%.
+
+    USO and UNG move like the crude and gas front month, and XLE does not move.
+
+  Each result is the desk's P&L at the replay's worst point and at its end, and the
+  futures part, which is the variation margin due the next morning. It is shown as a
+  multiple of that day's VaR, and checked against the daily loss limit and against the
+  gross limit after the move.
 
 On the stored data the simulator rejected five orders at entry, all of them the
 deliberately bad ones: three oversized (one of them, 896 CL contracts, also over the $10m
@@ -645,6 +681,30 @@ short, with a 1-day 99% VaR of $2.10m, 84% of its limit, and cumulative P&L of $
 breached its limit on 16 days and gross exposure on 7. No day's loss on held positions
 exceeded the previous day's VaR, against 1.3 expected; Kupiec's p-value of 0.11 does not
 reject the model.
+
+The stress tests show what VaR leaves out. On the worst-case scenario, the desk's loss was
+above its VaR on every one of the 126 closes, with a median of 2.9 times VaR. It was
+above the $1.25m daily loss limit on all but seven of them. The scenario that hurts most changes
+with the book:
+
+| Worst scenario | Closes |
+|---|---|
+| Russia replay | 56 |
+| April 2020 replay | 26 |
+| Curves up 20% | 26 |
+| Curves down 20% | 16 |
+| Winter gas | 2 |
+
+The worst result was on 30 September 2026, when the desk was short 182 diesel
+contracts. Replaying March 2022, when diesel rose 61% in two weeks, would have cost
+$28.1m by 8 March. That is 6.2 times that day's VaR, $23.9m of it due as variation
+margin. At the last close, 11 December, the desk was short crude and diesel. The Russia
+replay was again the worst, at −$6.2m (4.6 times VaR). April 2020 would have made it
+at least $2.3m.
+
+The replays also say something about the markets. At the height of the Texas freeze,
+March gas futures were up only 12%, though spot gas traded above $20. On the day WTI
+went below zero, the second month fell $4.60 against the front month's $55.90.
 
 **How it was checked**
 
@@ -661,6 +721,14 @@ reject the model.
   hand-made returns, and Kupiec's test against expected counts.
 - Breaking the code on purpose in 26 places made the tests fail in all 26, after adding
   tests for eight that first got through.
+- Stress tests: a replay's P&L is checked by hand against its cumulative moves, for
+  futures in the front and second months and for ETFs, in dollars and in percent. A
+  move across a roll is measured within one contract, and a percentage move to or from
+  a negative price is left out. Curve shocks, ETFs that follow a future, and the shocked
+  curve are checked against the scenario's definition. Doubling the positions doubles
+  every result. Breaches and warnings change at the limit and at the warn-at share. Bad
+  scenario files are refused. Breaking the stress code on purpose in 32 places made the
+  tests fail in all 32, after adding tests for three that first got through.
 - A change to a simulated table's definition rebuilds the simulated tables on the next
   run, as happened here when orders gained the REJECTED state; real data is untouched.
 
@@ -1038,7 +1106,10 @@ Two GitHub Actions workflows, in `.github/workflows/`.
   margin, they give no credit for offsetting positions. Settlement prices are the
   front-month closes, and all futures clear through one clearing broker.
 - Risk marks ETFs at their closing price, so a dividend shows as a loss, and positions
-  carry no financing cost. Pre-trade position limits warn but do not block, so the
+  carry no financing cost. Stress replays move contracts beyond the third month like
+  the third, and Brent's later months like its front month before 2026, as no earlier
+  settlements are stored. Curve shocks leave energy equities (XLE) unmoved, and no
+  replay allows for the desk trading out during it. Pre-trade position limits warn but do not block, so the
   simulated order flow does not depend on them.
 - Execution benchmarks use hourly bars, so an order that worked for minutes is compared
   with whole hours. Simulated fills have no market impact, so costs do not grow with size.
@@ -1072,6 +1143,7 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 ```
 config/catalog.toml            instruments and series
 config/limits.toml             risk limits
+config/stress.toml             stress scenarios
 src/commodity_platform/
   ingestion/                   download and parse each source
   schema.sql, db.py            storage and revision tracking
@@ -1089,7 +1161,8 @@ src/commodity_platform/
                                counterparty files, blotter views
   recon/                       reconciliation engine, daily run, engine check, report
   execution/                   execution quality: costs, liquidity, outliers, report
-  risk/                        limits, pre-trade checks, positions and P&L, VaR, alerts
+  risk/                        limits, pre-trade checks, positions and P&L, VaR, stress
+                               tests, alerts
   margin/                      margin rates, the desk's margin, the clearing broker's
                                statement, its reconciliation, report
   backtest/                    signal backtests: signals, engine, robustness, report

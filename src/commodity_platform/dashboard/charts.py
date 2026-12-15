@@ -62,13 +62,16 @@ def _crosshair(wide: pd.DataFrame, fmt: str) -> list[alt.Chart]:
 
 def lines(
     wide: pd.DataFrame, title: str, fmt: str, scale: alt.Scale | None = None,
-    zero: bool = False, axis_fmt: str | None = None,
+    zero: bool = False, axis_fmt: str | None = None, date_fmt: str | None = None,
 ) -> alt.LayerChart:
-    """One line per column, coloured by a fixed scale so colours follow the entity."""
+    """One line per column, coloured by a fixed scale so colours follow the entity.
+    date_fmt: the date axis's format, for a window of days rather than months."""
     long = _long(wide, "value")
     color = alt.Color("series:N", title=None, scale=scale or alt.Undefined, legend=LEGEND)
+    axis = DATE_AXIS if date_fmt is None else alt.Axis(format=date_fmt, labelOverlap=True,
+                                                       title=None)
     line = alt.Chart(long).mark_line(strokeWidth=2).encode(
-        x=alt.X("date:T", axis=DATE_AXIS),
+        x=alt.X("date:T", axis=axis),
         y=alt.Y("value:Q", title=title, scale=alt.Scale(zero=zero),
                 axis=alt.Axis(format=axis_fmt or fmt)),
         color=color,
@@ -308,6 +311,18 @@ def exposure_bars(frame: pd.DataFrame, scale: alt.Scale) -> alt.LayerChart:
                  alt.Tooltip("net_value:Q", format="$,.0f", title="Net value"),
                  alt.Tooltip("gross_value:Q", format="$,.0f", title="Gross value"),
                  alt.Tooltip("net_use:Q", format=".0%", title="Use of net limit")])
+    return alt.layer(bars, _zero_rule()).properties(height=alt.Step(28))
+
+
+def pnl_bars(frame: pd.DataFrame, scale: alt.Scale, title: str) -> alt.LayerChart:
+    """P&L per instrument: gains to the right, losses to the left."""
+    order = frame.symbol.tolist()
+    bars = alt.Chart(frame).mark_bar().encode(
+        y=alt.Y("symbol:N", sort=order, title=None),
+        x=alt.X("pnl:Q", title=title, axis=alt.Axis(format="$,.2s")),
+        color=alt.Color("symbol:N", scale=scale, legend=None),
+        tooltip=[alt.Tooltip("symbol:N", title="Instrument"),
+                 alt.Tooltip("pnl:Q", format="$,.0f", title=title)])
     return alt.layer(bars, _zero_rule()).properties(height=alt.Step(28))
 
 
