@@ -19,6 +19,13 @@ from ..curves import curve
 from ..forecast import storage
 
 WINDOWS = {"1M": 1, "3M": 3, "6M": 6, "1Y": 12, "3Y": 36, "5Y": 60}
+# Short names for tiles and selectors.
+SHORT = {"CL": "WTI", "BZ": "Brent", "NG": "Henry Hub gas", "HO": "NY Harbor diesel",
+         "USO": "Crude ETF (USO)",
+         "UNG": "Gas ETF (UNG)", "XLE": "Energy equities (XLE)"}
+# The weekly series shown as headline figures.
+HEADLINE = ["WCESTUS1", "W_EPC0_SAX_YCUOK_MBBL", "NW2_EPG0_SWO_R48_BCF", "WDISTUS1",
+            "WCRFPUS2"]
 
 
 def connect_read_only(path: Path) -> sqlite3.Connection:

@@ -264,7 +264,7 @@ def order_day(day) -> alt.LayerChart:
 
 
 def lines_with_limit(wide: pd.DataFrame, title: str, fmt: str, scale: alt.Scale,
-                     limit: float, warn: float) -> alt.LayerChart:
+                     limit: float, warn: float, date_fmt: str | None = None) -> alt.LayerChart:
     """Lines against dashed rules at a limit (red) and its warning level (grey)."""
     rules = alt.Chart(pd.DataFrame({"value": [warn, limit], "line": ["Warn", "Limit"]})
                       ).mark_rule(strokeDash=[5, 4], strokeWidth=1.5).encode(
@@ -273,7 +273,7 @@ def lines_with_limit(wide: pd.DataFrame, title: str, fmt: str, scale: alt.Scale,
                         scale=alt.Scale(domain=["Warn", "Limit"], range=[MUTED, NEGATIVE])),
         tooltip=[alt.Tooltip("line:N", title="Line"),
                  alt.Tooltip("value:Q", format=fmt, title=title)])
-    chart = lines(wide, title, fmt, scale, zero=True, axis_fmt="$,.2s")
+    chart = lines(wide, title, fmt, scale, zero=True, axis_fmt="$,.2s", date_fmt=date_fmt)
     return alt.layer(chart, rules).resolve_scale(color="independent")
 
 

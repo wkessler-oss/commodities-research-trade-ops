@@ -3,7 +3,8 @@ name: Data refresh
 # Downloads all data, runs the quality controls, builds the research workbook, the
 # company models, the options view, the signal backtests, the gas storage forecast and
 # the futures curves, then rebuilds the simulated desk on the new prices, reconciles it, measures its
-# execution, runs its risk checks and reconciles its margin with the clearing broker.
+# execution quality, runs its risk checks and reconciles its margin with the clearing broker.
+# Last, it writes the weekly report and publishes it to GitHub Pages.
 # The job fails if a download fails or a control finds an error; GitHub's default
 # notifications email the failure. The database is carried between runs in the Actions cache, so
 # revisions are tracked from one run to the next.
@@ -33,6 +34,7 @@ on:
       - "config/limits.toml"
       - "config/stress.toml"
       - "src/commodity_platform/workbook.py"
+      - "src/commodity_platform/weekly/**"
 
 permissions:
   contents: read
@@ -49,6 +51,8 @@ jobs:
   refresh:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      report: ${{ steps.report.outcome }}
     env:
       COMMODITY_DB: data/platform.db
       # Contact the SEC asks automated clients to send; empty if the secret is not set.
@@ -133,13 +137,25 @@ jobs:
           uv run cplat risk --out risk.xlsx 2>&1 | tee -a recon.log
           uv run cplat margin --out margin.xlsx 2>&1 | tee -a recon.log
 
+      # One static page on the week to the latest close, from everything above.
+      - name: Weekly report
+        id: report
+        if: ${{ !cancelled() && steps.refresh.outcome != 'skipped' }}
+        run: uv run cplat report --out site 2>&1 | tee report.log
+
+      - name: Upload the weekly report for Pages
+        if: ${{ !cancelled() && steps.report.outcome == 'success' }}
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
       - name: Summary
         if: ${{ !cancelled() && steps.refresh.outcome != 'skipped' }}
         run: |
           {
             echo "## Data refresh"
             echo "Database restored from cache: ${{ steps.restore.outputs.cache-matched-key || 'no, first run' }}"
-            echo "Refresh: **${{ steps.refresh.outcome }}**, quality controls: **${{ steps.check.outcome }}**, company models: **${{ steps.model.outcome }}**, options: **${{ steps.options.outcome }}**, backtests: **${{ steps.backtest.outcome }}**, storage forecast: **${{ steps.forecast.outcome }}**, curves: **${{ steps.curves.outcome }}**, reconciliation: **${{ steps.recon.outcome }}**"
+            echo "Refresh: **${{ steps.refresh.outcome }}**, quality controls: **${{ steps.check.outcome }}**, company models: **${{ steps.model.outcome }}**, options: **${{ steps.options.outcome }}**, backtests: **${{ steps.backtest.outcome }}**, storage forecast: **${{ steps.forecast.outcome }}**, curves: **${{ steps.curves.outcome }}**, reconciliation: **${{ steps.recon.outcome }}**, weekly report: **${{ steps.report.outcome }}**"
             echo '### Quality controls'
             echo '```'
             cat check.log 2>/dev/null || echo "(not run)"
@@ -168,6 +184,10 @@ jobs:
             echo '```'
             cat recon.log 2>/dev/null || echo "(not run)"
             echo '```'
+            echo '### Weekly report'
+            echo '```'
+            cat report.log 2>/dev/null || echo "(not run)"
+            echo '```'
             echo '<details><summary>Refresh log</summary>'
             echo
             echo '```'
@@ -192,6 +212,7 @@ jobs:
             backtest.xlsx
             forecast.xlsx
             curves.xlsx
+            site/index.html
             refresh.log
             model.log
             options.log
@@ -200,5 +221,25 @@ jobs:
             curves.log
             check.log
             recon.log
+            report.log
           if-no-files-found: warn
           retention-days: 30
+
+  # Publishes the weekly report. Needs Pages turned on once, with GitHub Actions as the
+  # source (Settings > Pages). Runs whenever the report was written, even if a control
+  # failed: the page shows the controls' findings.
+  pages:
+    needs: refresh
+    if: ${{ !cancelled() && needs.refresh.outputs.report == 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v5

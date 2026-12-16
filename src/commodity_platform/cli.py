@@ -33,6 +33,8 @@ from .risk import report as risk_report
 from .risk import run as risk_run
 from .risk.limits import load as load_limits
 from .trading import blotter, simulate
+from .weekly import page as weekly_page
+from .weekly import sections as weekly
 
 
 def cmd_refresh(conn, catalog, args) -> int:
@@ -421,6 +423,21 @@ def cmd_curves(conn, catalog, args) -> int:
     return 0
 
 
+def cmd_report(conn, catalog, args) -> int:
+    """The weekly report: one static HTML page on the week to the latest close."""
+    try:
+        report = weekly.build(conn, catalog, db.utcnow())
+    except ValueError as exc:
+        print(exc)
+        return 1
+    print(f"Weekly report, week to {report.end} (changes from the close on {report.start})")
+    for line in report.highlights:
+        print(f"- {line}")
+    path = weekly_page.write(report, args.out or ROOT / "data" / "site")
+    print(f"wrote {path}")
+    return 0
+
+
 def cmd_dashboard(conn, catalog, args) -> int:
     """Start the Streamlit dashboard on the same store. Stops with Ctrl+C."""
     app = Path(__file__).with_name("dashboard") / "app.py"
@@ -440,7 +457,7 @@ COMMANDS = {
     "reconcile": cmd_reconcile, "execution": cmd_execution, "risk": cmd_risk,
     "margin": cmd_margin,
     "model": cmd_model, "options": cmd_options, "backtest": cmd_backtest,
-    "forecast": cmd_forecast, "curves": cmd_curves,
+    "forecast": cmd_forecast, "curves": cmd_curves, "report": cmd_report,
 }
 
 
@@ -451,7 +468,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="use only data published by this date (analytics commands)")
     parser.add_argument("--out", type=Path,
                         help="export, reconcile, execution, risk, margin, model, options, "
-                        "backtest, forecast, curves: workbook path")
+                        "backtest, forecast, curves: workbook path; report: directory "
+                        "for index.html (default data/site)")
     parser.add_argument("--port", type=int, help="dashboard: port to serve on")
     parser.add_argument("--seed", type=int, help="simulate: random seed (default 7)")
     args = parser.parse_args(argv)

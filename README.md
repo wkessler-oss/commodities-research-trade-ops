@@ -31,6 +31,7 @@ labeled as simulated in the database, the command output and this README.
 | Futures curves: single contract months, structure, spreads, the backtests' roll gap | Done |
 | Margin: variation and initial margin, calls, clearing broker statement reconciliation (simulated) | Done |
 | Stress tests: historical replays and curve shocks, against VaR and the limits (simulated) | Done |
+| Weekly report: one static page, published to GitHub Pages | Done |
 
 ## Quick start
 
@@ -56,6 +57,7 @@ uv run cplat options        # implied vol, skew and the earnings move; Excel rep
 uv run cplat backtest       # signal backtests on the futures, net of costs; Excel report
 uv run cplat forecast       # next week's gas storage change from the weather; Excel report
 uv run cplat curves         # futures curves: contango, carry, spreads, moves; Excel report
+uv run cplat report         # the weekly report: one static page, data/site/index.html
 uv run pytest
 ```
 
@@ -1050,6 +1052,56 @@ rules this widely watched, and it is reported as found.
   code on purpose in 23 places, three of them look-ahead errors, made the tests fail in
   all 23, after adding tests for four that first got through.
 
+## Weekly report
+
+`weekly/`, written by `cplat report` to `data/site/index.html` (or `--out DIR`). One
+static page on the week to the latest close. The weekday refresh publishes it to
+[GitHub Pages](https://wkessler-oss.github.io/commodities-research-trade-ops/), so the
+results can be read without cloning the repository or running anything.
+
+![Weekly report](docs/weekly-report.png)
+
+- **The week in brief.** One line per section, written from the numbers:
+  - front-month moves;
+  - each curve's shape one year out, and whether it changed;
+  - the latest EIA week against the five-year average change for that week;
+  - the next gas storage report's forecast;
+  - which backtest signals changed;
+  - the simulated desk's week;
+  - the data checks.
+- **Sections:**
+  - prices;
+  - futures curves, now against a week earlier;
+  - EIA weekly stocks and flows against the five-year range;
+  - the gas storage forecast and how past forecasts did;
+  - what each backtest strategy holds now, against a week earlier;
+  - the simulated desk: P&L, VaR, limit breaches, the stress tests at the last close,
+    and the reconciliation breaks and disputed margin calls of the week;
+  - the data checks.
+- **The week.** It runs from the close seven days before the latest stored close to that
+  close. The desk's breaks and margin calls for a close come from files received the next
+  morning, so the latest close may have none yet.
+- **The same numbers as elsewhere.** The page reads the store the day's steps have just
+  written, through the dashboard's data functions, tables and charts. It recomputes
+  nothing.
+  - Tables are plain HTML.
+  - Charts are drawn in the browser by Vega-Embed, loaded from a CDN at the versions the
+    installed Altair writes. Without JavaScript, the tables still carry the figures.
+- **Simulated stays labelled.** The desk section has a Simulated badge and says what is
+  synthetic. The page's header says the market data is real and the desk is not.
+- **Tests:**
+  - the week's figures agree with the stored runs: P&L, VaR, limit breaches, stress
+    tests, and breaks raised, resolved and open;
+  - each signal's reading a week earlier is its decision at the start close;
+  - the desk is the only section marked simulated, and it says so when there is no
+    desk;
+  - every chart is on the page, sized to its container;
+  - text is escaped;
+  - no table shows a missing value as text.
+
+Publishing needs Pages turned on once in the repository's settings, with GitHub Actions
+as the source.
+
 ## Automation
 
 Two GitHub Actions workflows, in `.github/workflows/`.
@@ -1059,8 +1111,9 @@ Two GitHub Actions workflows, in `.github/workflows/`.
 - **Data refresh** (`refresh.yml`). Weekdays at 22:30 UTC, on demand, and when the
   pipeline's code changes. It runs `refresh`, `check`, `export`, `model`, `options`,
   `backtest`, `forecast` and `curves`, then `simulate`, `reconcile`, `execution`, `risk`
-  and `margin` on the new prices. It writes the results to the run summary, and keeps the
-  ten workbooks and the logs as a run artifact
+  and `margin` on the new prices, and last `report`, whose page it publishes to GitHub
+  Pages. It writes the results to the run summary, and keeps the ten workbooks, the
+  page and the logs as a run artifact
   for 30 days. Each run adds a day's option quotes to the stored snapshots. A failed
   download or a control error fails the run, and GitHub's default notifications email
   the failure. The database is carried between runs in the Actions cache, so revisions
@@ -1171,9 +1224,10 @@ src/commodity_platform/
                                the backtests' roll gap inputs, and the report
   equity/                      company models: facts and data checks, drivers, report;
                                options view: implied vol, smile, earnings move, report
+  weekly/                      the weekly report: its sections, and the HTML page
   workbook.py                  formatted Excel output for the operations reports
   cli.py                       cplat command
 tests/
 .github/workflows/             tests and scheduled data refresh
-docs/                          research note, dashboard screenshots
+docs/                          research note, dashboard and weekly report screenshots
 ```

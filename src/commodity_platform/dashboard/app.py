@@ -42,12 +42,8 @@ from commodity_platform.risk import report as risk_report
 from commodity_platform.risk import stress
 from commodity_platform.risk import var as risk_var
 
-# Short labels for the price tiles; the full name is in each tile's help.
-SHORT = {"CL": "WTI", "BZ": "Brent", "NG": "Henry Hub gas", "HO": "NY Harbor diesel",
-         "USO": "Crude ETF (USO)",
-         "UNG": "Gas ETF (UNG)", "XLE": "Energy equities (XLE)"}
-HEADLINE = ["WCESTUS1", "W_EPC0_SAX_YCUOK_MBBL", "NW2_EPG0_SWO_R48_BCF", "WDISTUS1",
-            "WCRFPUS2"]
+# Short instrument names and the headline weekly series, shared with the weekly report.
+SHORT, HEADLINE = dd.SHORT, dd.HEADLINE
 BALANCE_WEEKS, BALANCE_MONTHS = 8, 12
 SIMULATED = ("**Simulated.** Orders, fills, allocations, confirmations, settlements and "
              "counterparty files are synthetic, made by `cplat simulate`. Every price is real "
