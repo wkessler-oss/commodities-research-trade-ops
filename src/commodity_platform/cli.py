@@ -38,15 +38,21 @@ from .weekly import sections as weekly
 
 
 def cmd_refresh(conn, catalog, args) -> int:
-    failed = 0
+    failed, missed = 0, 0
     for r in refresh(conn, catalog):
-        if r.error:
+        if r.error and r.best_effort:
+            missed += 1
+            print(f"WARN   {r.dataset:13} {r.entity:22} {r.error}", file=sys.stderr)
+        elif r.error:
             failed += 1
             print(f"FAILED {r.dataset:13} {r.entity:22} {r.error}", file=sys.stderr)
         else:
             print(f"ok     {r.dataset:13} {r.entity:22} fetched {r.fetched:6} "
                   f"new {r.inserted:6} revised {r.revised:5}")
-    print(f"\n{failed} job(s) failed" if failed else "\nall jobs succeeded")
+    print(f"\n{failed} job(s) failed" if failed else "\nall required jobs succeeded")
+    if missed:
+        print(f"{missed} best-effort job(s) failed (option quotes from an unofficial source); "
+              "they do not fail the refresh, and the stored data is kept")
     return 1 if failed else 0
 
 

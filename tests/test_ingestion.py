@@ -4,9 +4,10 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
+import requests
 
-from commodity_platform import db
-from commodity_platform.ingestion import eia, market, runner
+from commodity_platform import cli, db
+from commodity_platform.ingestion import eia, http, market, runner
 
 # A real EIA file (US government work, public domain).
 EIA_FILE = (Path(__file__).parent / "fixtures" / "N5020US2.xls").read_bytes()
@@ -129,6 +130,74 @@ def test_one_failed_source_does_not_block_the_rest(conn):
     assert [tuple(r) for r in log] == [
         ("RWTC", "failed", "RuntimeError: source down"), ("RBRTE", "ok", None)]
     assert conn.execute("SELECT count(*) FROM observations").fetchone()[0] == 1
+
+
+def test_an_unreachable_best_effort_source_is_skipped_for_the_run(conn):
+    calls = []
+
+    def unreachable():
+        calls.append("first")
+        raise requests.ConnectionError("read timed out")
+
+    def later():
+        calls.append("second")
+        return []
+
+    jobs = [
+        (db.OPTION_QUOTES, "AAA", unreachable),
+        (db.OPTION_QUOTES, "BBB", later),
+        (db.OBSERVATIONS, "RBRTE", lambda: [{"period_end": "2026-01-02", "value": 80.0}]),
+    ]
+    results = list(runner.run(conn, jobs))
+    assert calls == ["first"]
+    assert [r.best_effort for r in results] == [True, True, False]
+    assert results[0].error == "ConnectionError: read timed out"
+    assert results[1].error == runner.SKIPPED
+    assert results[2].error is None
+    log = conn.execute("SELECT entity, status FROM ingestion_runs ORDER BY id").fetchall()
+    assert [tuple(r) for r in log] == [("AAA", "failed"), ("BBB", "failed"), ("RBRTE", "ok")]
+
+
+def test_other_best_effort_errors_and_required_sources_are_not_skipped(conn):
+    calls = []
+
+    def fails(name, exc):
+        def load():
+            calls.append(name)
+            raise exc
+        return load
+
+    jobs = [
+        (db.OPTION_QUOTES, "AAA", fails("AAA", ValueError("bad chain"))),
+        (db.OPTION_QUOTES, "BBB", fails("BBB", ValueError("bad chain"))),
+        (db.OBSERVATIONS, "RWTC", fails("RWTC", requests.ConnectionError("down"))),
+        (db.OBSERVATIONS, "RBRTE", fails("RBRTE", requests.ConnectionError("down"))),
+    ]
+    results = list(runner.run(conn, jobs))
+    assert calls == ["AAA", "BBB", "RWTC", "RBRTE"]
+    assert runner.SKIPPED not in [r.error for r in results]
+
+
+@pytest.mark.parametrize(("errors", "code"), [
+    ([None, None], 0),
+    ([("option_quotes", True), None], 0),
+    ([("observations", False), ("option_quotes", True)], 1),
+])
+def test_only_required_failures_fail_the_refresh(monkeypatch, capsys, errors, code):
+    results = [runner.Result("daily_bars", "CL") if e is None
+               else runner.Result(e[0], "X", error="ConnectionError: down", best_effort=e[1])
+               for e in errors]
+    monkeypatch.setattr(cli, "refresh", lambda conn, catalog: iter(results))
+    assert cli.cmd_refresh(None, None, None) == code
+    out = capsys.readouterr()
+    assert ("best-effort job(s) failed" in out.out) == any(e and e[1] for e in errors)
+    assert ("FAILED" in out.err) == (code == 1)
+
+
+def test_the_session_names_the_client():
+    agent = http.make_session().headers["User-Agent"]
+    assert agent == http.USER_AGENT
+    assert agent.startswith("commodities-research-platform/") and "Mozilla" not in agent
 
 
 def test_every_catalog_entry_gets_a_job(catalog, monkeypatch):

@@ -83,7 +83,7 @@ reads it from a repository secret of the same name.
 | Settlements of the second and third futures contracts: WTI, Henry Hub, NY Harbor ULSD | Daily, 2010 to 5 April 2024, when EIA stopped publishing them | US Energy Information Administration |
 | Three energy companies: financial facts, latest 10-K, and the time of each 8-K with results | As far back as each company's filings go | SEC EDGAR |
 | Their share prices, and the 13-week Treasury bill yield | Daily, from 2010 | Yahoo Finance |
-| Option quotes on their shares: bid, ask, volume, open interest | One snapshot a trading day, from 11 December 2026 | Nasdaq |
+| Option quotes on their shares: bid, ask, volume, open interest | One snapshot a trading day, 11 to 16 December 2026 (best effort; see Known limits) | Nasdaq |
 
 The instruments and series are defined in `config/catalog.toml`. Data lands in SQLite at
 `data/platform.db` (override with `COMMODITY_DB`), which is never committed.
@@ -903,7 +903,8 @@ valuation rests on contracted growth the filings' totals cannot show. The
 - **Quotes.** Nasdaq's public quote API gives each company's option chain as it stands:
   bids, asks, volume and open interest, but no history and no implied volatilities.
   `cplat refresh` stores the chain as one snapshot a trading day, so the history starts
-  with the first refresh, on 11 December 2026, and grows with each scheduled run. The
+  with the first refresh, on 11 December 2026, and grows with each run the source
+  answers. The
   source labels one chain with the previous day's date even after a full session, so a
   snapshot is dated by when it was fetched, in New York time. Payoffs are discounted at
   the 13-week Treasury bill yield.
@@ -1114,9 +1115,10 @@ Two GitHub Actions workflows, in `.github/workflows/`.
   and `margin` on the new prices, and last `report`, whose page it publishes to GitHub
   Pages. It writes the results to the run summary, and keeps the ten workbooks, the
   page and the logs as a run artifact
-  for 30 days. Each run adds a day's option quotes to the stored snapshots. A failed
-  download or a control error fails the run, and GitHub's default notifications email
-  the failure. The database is carried between runs in the Actions cache, so revisions
+  for 30 days. Each run adds a day's option quotes to the stored snapshots when Nasdaq
+  answers. A failed download or a control error fails the run, except for the option
+  quotes: their source is unofficial, so a failure there is reported as a warning and
+  the stored snapshots are kept. GitHub's default notifications email a failed run. The database is carried between runs in the Actions cache, so revisions
   are tracked run to run.
 
 ## Known limits
@@ -1179,7 +1181,10 @@ Two GitHub Actions workflows, in `.github/workflows/`.
   model is a fit to six annual results, and its slope mostly reflects the 2022 global
   gas spike rather than Henry Hub.
 - Option quotes come from an unofficial API with no history, so implied volatility
-  exists only from the first snapshot on. Quotes taken after the close can be wide, and
+  exists only from the first snapshot on. Since 17 December 2026 Nasdaq's API has refused
+  automated connections, so no snapshot has been added after 16 December. The refresh
+  tries it once a run, reports the failure as a warning, and skips the other companies;
+  the options view uses the latest stored snapshot. Quotes taken after the close can be wide, and
   exchange holidays are not known, so a fetch on one is filed under that day. The listed
   options are American and are priced as European, out of the money only.
 - The implied earnings move assumes the ordinary volatility is the same in the expiries

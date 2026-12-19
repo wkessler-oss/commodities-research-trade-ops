@@ -25,10 +25,17 @@ class Result:
     inserted: int = 0
     revised: int = 0
     error: str | None = None
+    best_effort: bool = False       # a failure here does not fail the refresh
 
 
 Job = tuple[db.Dataset, str, Callable[[], list[dict]]]
 EXCHANGE = ZoneInfo("America/New_York")
+# Unofficial sources that may refuse automated clients without notice. Their failure is
+# reported but does not fail the refresh, and once one cannot be reached, the rest of that
+# source is skipped for the run rather than waiting out every timeout.
+BEST_EFFORT = {db.OPTION_QUOTES.table}
+UNREACHABLE = (requests.ConnectionError, requests.Timeout)
+SKIPPED = "Skipped: the source could not be reached earlier in this run"
 
 
 def jobs(catalog: Catalog, session: requests.Session, now: datetime) -> Iterator[Job]:
@@ -85,15 +92,22 @@ def equity_instrument(ticker: str, name: str) -> Instrument:
 
 def run(conn: sqlite3.Connection, job_list: Iterator[Job] | list[Job]) -> Iterator[Result]:
     """Run jobs independently: one bad source never blocks or corrupts the others."""
+    unreachable: set[str] = set()
     for dataset, entity, load in job_list:
         started = db.utcnow()
-        result = Result(dataset.table, entity)
+        result = Result(dataset.table, entity, best_effort=dataset.table in BEST_EFFORT)
         try:
+            if dataset.table in unreachable:
+                raise _Skipped(SKIPPED)
             rows = load()
             result.fetched = len(rows)
             result.inserted, result.revised = db.upsert(conn, dataset, entity, rows, started)
+        except _Skipped as exc:
+            result.error = str(exc)
         except Exception as exc:  # noqa: BLE001 - every failure must reach the run log
             result.error = f"{type(exc).__name__}: {exc}"
+            if result.best_effort and isinstance(exc, UNREACHABLE):
+                unreachable.add(dataset.table)
         with conn:
             conn.execute(
                 "INSERT INTO ingestion_runs (dataset, entity, started_at, finished_at, status, "
@@ -103,6 +117,10 @@ def run(conn: sqlite3.Connection, job_list: Iterator[Job] | list[Job]) -> Iterat
                  result.revised, result.error),
             )
         yield result
+
+
+class _Skipped(Exception):
+    pass
 
 
 def refresh(conn: sqlite3.Connection, catalog: Catalog) -> Iterator[Result]:
